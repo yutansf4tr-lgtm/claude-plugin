@@ -1,0 +1,71 @@
+# スマブラSPプラグイン（nro）を GitHub Actions でビルドする
+#   ・plugins フォルダの中のファイルを変えて保存（Commit）すると、自動でビルドが始まる
+#   ・Actions タブの「Run workflow」ボタンからも、手動でビルドできる（特定のプラグインだけも可）
+#   ・できた nro は、ビルド結果のページの一番下「Artifacts」の「nro」からダウンロードできる
+name: Build plugins
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: "ビルドするプラグインのフォルダ名（all なら全部）"
+        default: "all"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # 全部のプラグインで、ビルドの途中結果を共有して速くする
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+
+      # 前回の準備やビルドの途中結果を再利用して、時間を短くする
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup
+            target
+          key: skyline-${{ runner.os }}-v1-${{ hashFiles('plugins/*/Cargo.toml') }}
+          restore-keys: skyline-${{ runner.os }}-v1-
+
+      - name: Rust と cargo-skyline の準備
+        run: |
+          command -v cargo-skyline || cargo install cargo-skyline --locked
+          rustup toolchain list | grep -qi skyline || cargo skyline update-std
+
+      - name: ビルド（cargo skyline build --release）
+        run: |
+          mkdir -p out
+          target="${{ github.event.inputs.plugin }}"
+          [ -z "$target" ] && target=all
+          for dir in plugins/*/; do
+            name=$(basename "$dir")
+            if [ "$target" != "all" ] && [ "$target" != "$name" ]; then
+              continue
+            fi
+            echo "::group::$name"
+            if (cd "$dir" && cargo skyline build --release); then
+              cp "$CARGO_TARGET_DIR/aarch64-skyline-switch/release/lib$name.nro" out/
+            else
+              echo "$name" >> out/failed.txt
+              echo "::error::$name のビルドに失敗しました"
+            fi
+            echo "::endgroup::"
+          done
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nro
+          path: out/
+
+      - name: 失敗したプラグインがあれば、赤い×にする
+        run: |
+          if [ -f out/failed.txt ]; then
+            echo "ビルドに失敗したプラグイン:"; cat out/failed.txt; exit 1
+          fi
