@@ -4,7 +4,8 @@
 //!       出せるか、見えるか、動かせるかを確かめる。
 //!
 //! 使い方: デデデ（どのカラーでも）で下アピールをする。
-//!   - デデデが赤く光る   → ワドルディを出せなかった
+//!   - デデデが赤く光る   → ワドルディを出せなかった（何も出なかった）
+//!   - デデデが紫に光る   → 数だけは増えたが、ワドルディを見つけられなかった
 //!   - デデデの前が青く光る → ワドルディを出せた（3秒間、デデデの前をゆっくり歩かせる）
 //!   - 途中で黄色く光る   → ワドルディが勝手に消えた
 //!   - 3秒たったら、白く光って片付ける
@@ -22,6 +23,8 @@ use smashline::*;
 const TEST_FRAMES: i32 = 180;
 /// ワドルディが歩く速さ
 const WALK_SPEED: f32 = 0.5;
+/// ワドルディを同時に出せる数
+const WADDLE_COUNT: i32 = 4;
 
 static mut WD_ID: [u32; 8] = [0; 8];
 static mut WD_T: [i32; 8] = [0; 8];
@@ -54,11 +57,24 @@ unsafe extern "C" fn dedede_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_APPEAL && prev != *FIGHTER_STATUS_KIND_APPEAL && WD_ID[e] == 0 {
         let m = MotionModule::motion_kind(boma);
         if m == smash::hash40("appeal_lw_l") || m == smash::hash40("appeal_lw_r") {
-            let ret = ArticleModule::generate_article(boma, *FIGHTER_DEDEDE_GENERATE_ARTICLE_WADDLEDEE, false, -1);
-            let id = if ret != 0 { Article::get_battle_object_id(ret as *mut app::Article) as u32 } else { 0 };
+            let art = *FIGHTER_DEDEDE_GENERATE_ARTICLE_WADDLEDEE;
+            let before = ArticleModule::get_active_num(boma, art);
+            let ret = ArticleModule::generate_article(boma, art, false, -1);
+            let mut id = if ret != 0 { Article::get_battle_object_id(ret as *mut app::Article) as u32 } else { 0 };
+            // 戻り値で分からなければ、「今のワドルディ」を聞いてみる
+            if (id == 0 || !sv_battle_object::is_active(id)) && ArticleModule::get_active_num(boma, art) > before {
+                let a = ArticleModule::get_article(boma, art);
+                if !a.is_null() {
+                    id = Article::get_battle_object_id(a) as u32;
+                }
+            }
             if id == 0 || !sv_battle_object::is_active(id) {
-                // 出せなかった
-                flash(boma, x, y + 12.0, 1.5, 1.0, 0.1, 0.1);
+                // 出せなかった（紫 = 数だけは増えた / 赤 = 何も出なかった）
+                if ArticleModule::get_active_num(boma, art) > before {
+                    flash(boma, x, y + 12.0, 1.5, 0.7, 0.1, 1.0);
+                } else {
+                    flash(boma, x, y + 12.0, 1.5, 1.0, 0.1, 0.1);
+                }
             } else {
                 WD_ID[e] = id;
                 WD_T[e] = 0;
@@ -101,6 +117,8 @@ unsafe extern "C" fn dedede_frame(fighter: &mut L2CFighterCommon) {
 
 #[skyline::main(name = "dedede_waddle_test")]
 pub fn main() {
+    // ワドルディを同時に出せる数を、0 から 4 にしてみる（もともと出せない設定になっている可能性があるため）
+    update_weapon_count(*FIGHTER_KIND_DEDEDE, *FIGHTER_DEDEDE_GENERATE_ARTICLE_WADDLEDEE, WADDLE_COUNT);
     Agent::new("dedede")
         .on_line(Main, dedede_frame)
         .install();
