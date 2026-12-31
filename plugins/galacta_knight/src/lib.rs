@@ -39,13 +39,20 @@ use smashline::*;
 /// 効果をつけるカラーの番号（0から数える。7番目のカラー = 6）
 const GALACTA_COLOR: i32 = 6;
 
-/// 光の剣の見た目（メタナイトの下強の突く光）
-const SWORD_EFFECT: &str = "metaknight_lw3_sword";
-const SWORD_SCALE: f32 = 1.3;
-/// エフェクトは、もともと「上向き」に伸びる形なので、飛ぶ向きから90度引いて合わせる（ずれていたらここを変える）
-const SWORD_ROT_OFFSET: f32 = -90.0;
-/// エフェクトが出てから、何フレーム分だけ普通に再生してから止めるか（0から数えて、この数だけ進める）
-const SWORD_FREEZE_AT: i32 = 4;
+/// 光の剣の見た目の候補（見比べモード）
+/// 横スマを出すたびに、次の候補に切り替わる（最後まで行ったら1番目に戻る）。
+/// 切り替わったとき、頭の上に「候補の番号」の数だけ光が縦に並ぶ（1つなら1番目）。
+/// それぞれ: (エフェクトの名前, 向きの補正（度）, 何フレーム再生してから止めるか, 大きさ)
+const SWORD_CANDIDATES: [(&str, f32, i32, f32); 5] = [
+    ("metaknight_sword", -90.0, 4, 1.3),      // 1: 剣にまとう光（上向きの形と考えた場合）
+    ("metaknight_sword", 0.0, 4, 1.3),        // 2: 剣にまとう光（横向きの形と考えた場合）
+    ("metaknight_smash_trace", 0.0, 6, 1.0),  // 3: 横スマの剣の軌跡
+    ("sys_attack_line", 0.0, 10, 1.3),        // 4: 最初の試作の光（伸びきってから止める）
+    ("metaknight_lw3_sword", -90.0, 4, 1.3),  // 5: 今の「突く勢いの線」（比べる用）
+];
+/// 見比べモードを使うか。気に入った候補が決まったら false にして、SWORD_PICK をその番号（0から数える）にする
+const SWORD_COMPARE_MODE: bool = true;
+const SWORD_PICK: usize = 0;
 
 /// 次の剣が現れるまでの間（フレーム）
 const SWORD_GAP: i32 = 5;
@@ -94,6 +101,9 @@ static mut SW_T: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 static mut SW_BOUNCED: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
 static mut SW_EFF: [[u32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 static mut SW_AGE: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // エフェクトを出してから何フレームたったか
+static mut SW_CAND: [[usize; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // その剣の見た目の候補
+static mut CAND_NOW: [usize; 8] = [0; 8];
+static mut CAND_STARTED: [bool; 8] = [false; 8];
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut STALL_Y: [f32; 8] = [0.0; 8];
@@ -153,10 +163,11 @@ unsafe fn flash(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, scal
     EffectModule::req(boma, Hash40::new("sys_smash_flash"), &pos, &rot, scale, 0, -1, false, 0);
 }
 
-unsafe fn sword_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, ang: f32) -> u32 {
+unsafe fn sword_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, ang: f32, cand: usize) -> u32 {
+    let (name, rot_off, _, scale) = SWORD_CANDIDATES[cand];
     let pos = Vector3f { x, y, z: 0.0 };
-    let rot = Vector3f { x: 0.0, y: 0.0, z: ang + SWORD_ROT_OFFSET };
-    EffectModule::req(boma, Hash40::new(SWORD_EFFECT), &pos, &rot, SWORD_SCALE, 0, -1, false, 0) as u32
+    let rot = Vector3f { x: 0.0, y: 0.0, z: ang + rot_off };
+    EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32
 }
 
 /// 離れた場所に、メタナイトの攻撃判定を出す（2フレーム後に消える）
@@ -238,6 +249,7 @@ unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) {
     SW_T[e][k] = 0;
     SW_BOUNCED[e][k] = false;
     SW_EFF[e][k] = 0;
+    SW_CAND[e][k] = if SWORD_COMPARE_MODE { CAND_NOW[e] } else { SWORD_PICK };
 }
 
 unsafe fn kill_sword(boma: *mut app::BattleObjectModuleAccessor, e: usize, k: usize) {
@@ -269,7 +281,7 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
             }
         }
         if SW_T[e][k] == 0 {
-            SW_EFF[e][k] = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
+            SW_EFF[e][k] = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k], SW_CAND[e][k]);
             SW_AGE[e][k] = 0;
             flash(boma, SW_X[e][k], SW_Y[e][k], 0.4);
         }
@@ -336,15 +348,15 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
         // 見た目を合わせる（消えていたら出し直す）
         let mut h = SW_EFF[e][k];
         if h == 0 || !EffectModule::is_exist_effect(boma, h) {
-            h = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
+            h = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k], SW_CAND[e][k]);
             SW_EFF[e][k] = h;
             SW_AGE[e][k] = 0;
         }
         if h != 0 {
             EffectModule::set_pos(boma, h, &Vector3f { x: SW_X[e][k], y: SW_Y[e][k], z: 0.0 });
-            EffectModule::set_rot(boma, h, &Vector3f { x: 0.0, y: 0.0, z: SW_ANG[e][k] + SWORD_ROT_OFFSET });
+            EffectModule::set_rot(boma, h, &Vector3f { x: 0.0, y: 0.0, z: SW_ANG[e][k] + SWORD_CANDIDATES[SW_CAND[e][k]].1 });
             // 出し直したときも、最初から SWORD_FREEZE_AT フレーム分は再生させてから止める
-            if SW_AGE[e][k] >= SWORD_FREEZE_AT {
+            if SW_AGE[e][k] >= SWORD_CANDIDATES[SW_CAND[e][k]].2 {
                 EffectModule::set_rate(boma, h, 0.0);
             } else {
                 EffectModule::set_rate(boma, h, 1.0);
@@ -397,6 +409,10 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     PREV_ST[e] = st;
     PREV_MOTION[e] = m;
 
+    if st == *FIGHTER_STATUS_KIND_ENTRY {
+        CAND_NOW[e] = 0;
+        CAND_STARTED[e] = false;
+    }
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
         for k in 0..MAX_SWORDS {
             if SW_ON[e][k] {
@@ -414,6 +430,16 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
 
     // 横スマ: 3本（同じ場所から、真横・少し上・もう少し上）
     if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && started {
+        // 見比べモード: 横スマのたびに次の候補へ（試合の最初の横スマは1番目）
+        if SWORD_COMPARE_MODE {
+            if CAND_STARTED[e] {
+                CAND_NOW[e] = (CAND_NOW[e] + 1) % SWORD_CANDIDATES.len();
+            }
+            CAND_STARTED[e] = true;
+            for n in 0..=CAND_NOW[e] {
+                flash(boma, x, y + 26.0 + n as f32 * 5.0, 0.3);
+            }
+        }
         for (n, up) in [0.0f32, 10.0, 20.0].iter().enumerate() {
             queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0 - up, lr), n as i32);
         }
