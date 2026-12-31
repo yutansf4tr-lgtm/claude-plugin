@@ -20,6 +20,7 @@
 //!   シールドを張る・解除する速さ: 3倍 / 回避の後隙を少し短く
 //!   空上: 4本。しばらくして止まり、近くの敵を狙って飛ぶ（自分より上に敵がいると出ない）
 //!   弱連打の締め: 三日月の斬撃を飛ばす
+//!   上強: 光の柱。パターン1（3本）とパターン2（4本）を交互に。合図から1秒後に、電気属性で1発ふっとばす
 //!   下B（ディメンジョンマント）: 動き全体が2倍速
 //!   空中で横に動く速さ: 1.3倍
 //!   空N・空前・空下・空上の間: 落ちない（空中で止まる）
@@ -111,6 +112,31 @@ const CRESCENT_CANDIDATES: [(&str, f32, f32, i32, f32); 6] = [
 const CRESCENT_COMPARE_MODE: bool = false;
 const CRESCENT_PICK: usize = 0;
 
+/// 上強: 光の柱（ビーム）
+/// パターン1: 真上・右・左の3本（間隔 BEAM_GAP） / パターン2: メタナイトを中心に4本（間隔 BEAM_GAP）
+/// 使うたびにパターンが切り替わる。合図（細い光）が出てから BEAM_WARN フレーム後にビームになる
+const BEAM_GAP: f32 = 40.0;
+const BEAM_WARN: i32 = 60;
+const BEAM_GROW: i32 = 4; // 横にふくらむまで
+const BEAM_SHOW: i32 = 18; // 太いまま見えている時間
+const BEAM_SHRINK: i32 = 8; // 細くなって消えるまで
+const BEAM_COOLDOWN: i32 = 90; // 1回使ったら1.5秒はビームが出ない（上強そのものは出せる）
+/// 柱の下の端・上の端（メタナイトの足元からの高さ）
+const BEAM_BOTTOM: f32 = -15.0;
+const BEAM_TOP: f32 = 110.0;
+/// 見た目: 光の剣を縦にして、縦に BEAM_LEN_SCALE 倍、横は合図のとき BEAM_THIN、ビームのとき BEAM_WIDE
+const BEAM_LEN_SCALE: f32 = 12.0;
+const BEAM_THIN: f32 = 0.6;
+const BEAM_WIDE: f32 = 7.0;
+/// エフェクトの基準点を柱のどこに置くか（0 = 下の端、0.5 = 真ん中）。見た目がずれていたらここを変える
+const BEAM_ANCHOR: f32 = 0.5;
+/// 当たり判定（1発で大きくふっとばす、電気属性）
+const BEAM_DAMAGE: f32 = 18.0;
+const BEAM_ANGLE: u64 = 85;
+const BEAM_KBG: i32 = 85;
+const BEAM_BKB: i32 = 60;
+const BEAM_HIT_SIZE: f32 = 9.0;
+
 /// ふっとばされやすさ（0.5 = ふっとぶ強さが半分）
 const KNOCKBACK_TAKEN_MUL: f32 = 0.5;
 /// 空下の動きの速さ
@@ -151,6 +177,17 @@ static mut SW_CAND: [[usize; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // その�
 static mut CAND_NOW: [usize; 8] = [0; 8];
 static mut SW_HOME: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // 0 = ふつう, 1 = あとで止まって狙う, 2 = 狙って飛んでいる
 static mut SW_EXTRA: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // のびた寿命
+
+// 上強の光の柱
+const MAX_BEAMS: usize = 4;
+static mut BM_ON: [[bool; MAX_BEAMS]; 8] = [[false; MAX_BEAMS]; 8];
+static mut BM_X: [[f32; MAX_BEAMS]; 8] = [[0.0; MAX_BEAMS]; 8];
+static mut BM_BASE: [f32; 8] = [0.0; 8];
+static mut BM_EFF: [[u32; MAX_BEAMS]; 8] = [[0; MAX_BEAMS]; 8];
+static mut BM_AGE: [[i32; MAX_BEAMS]; 8] = [[0; MAX_BEAMS]; 8];
+static mut BM_T: [i32; 8] = [0; 8];
+static mut BM_PATTERN: [usize; 8] = [0; 8];
+static mut BM_COOL: [i32; 8] = [0; 8];
 
 // 弱連打の締めの斬撃
 static mut CR_ON: [bool; 8] = [false; 8];
@@ -506,6 +543,120 @@ unsafe fn kill_crescent(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     }
 }
 
+/// 縦長のカプセルの攻撃判定（x の位置で、y1 から y2 まで）。電気属性で1発
+unsafe fn beam_attack(fighter: &mut L2CFighterCommon, id: u64, x: f32, y1: f32, y2: f32) {
+    let boma = fighter.module_accessor;
+    let lr = PostureModule::lr(boma);
+    let px = PostureModule::pos_x(boma);
+    let py = PostureModule::pos_y(boma);
+    let z = (x - px) * lr;
+    macros::ATTACK(
+        fighter, id, 1, Hash40::new("top"), BEAM_DAMAGE, BEAM_ANGLE, BEAM_KBG, 0, BEAM_BKB, BEAM_HIT_SIZE,
+        0.0, y1 - py, z, Some(0.0), Some(y2 - py), Some(z),
+        1.2, 1.0, *ATTACK_SETOFF_KIND_ON, *ATTACK_LR_CHECK_POS, false, 0, 0.0, 0,
+        false, false, false, false, true,
+        *COLLISION_SITUATION_MASK_GA, *COLLISION_CATEGORY_MASK_ALL, *COLLISION_PART_MASK_ALL, false,
+        Hash40::new("collision_attr_elec"), *ATTACK_SOUND_LEVEL_L, *COLLISION_SOUND_ATTR_ELEC, *ATTACK_REGION_NONE,
+    );
+}
+
+unsafe fn beam_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, base: f32) -> u32 {
+    let (name, rot_off, _, scale) = SWORD_CANDIDATES[SWORD_PICK];
+    let y = base + BEAM_BOTTOM + (BEAM_TOP - BEAM_BOTTOM) * BEAM_ANCHOR;
+    let pos = Vector3f { x, y, z: 0.0 };
+    let rot = Vector3f { x: 0.0, y: 0.0, z: 90.0 + rot_off };
+    EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32
+}
+
+unsafe fn kill_beams(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    for b in 0..MAX_BEAMS {
+        if BM_EFF[e][b] != 0 {
+            EffectModule::kill(boma, BM_EFF[e][b], false, false);
+            BM_EFF[e][b] = 0;
+        }
+        BM_ON[e][b] = false;
+    }
+}
+
+/// 上強: 光の柱を出す
+unsafe fn start_beams(boma: *mut app::BattleObjectModuleAccessor, e: usize, x: f32, y: f32) {
+    kill_beams(boma, e);
+    let offs: &[f32] = if BM_PATTERN[e] == 0 {
+        &[0.0, BEAM_GAP, -BEAM_GAP]
+    } else {
+        &[-BEAM_GAP * 1.5, -BEAM_GAP * 0.5, BEAM_GAP * 0.5, BEAM_GAP * 1.5]
+    };
+    BM_PATTERN[e] = (BM_PATTERN[e] + 1) % 2;
+    BM_BASE[e] = y;
+    BM_T[e] = 0;
+    for (b, o) in offs.iter().enumerate() {
+        BM_ON[e][b] = true;
+        BM_X[e][b] = x + o;
+        BM_EFF[e][b] = 0;
+        BM_AGE[e][b] = 0;
+        flash(boma, x + o, y + 2.0, 0.6);
+    }
+    BM_COOL[e] = BEAM_COOLDOWN;
+}
+
+unsafe fn update_beams(fighter: &mut L2CFighterCommon, e: usize) {
+    let boma = fighter.module_accessor;
+    if BM_COOL[e] > 0 {
+        BM_COOL[e] -= 1;
+    }
+    if !BM_ON[e].iter().any(|&on| on) {
+        return;
+    }
+    BM_T[e] += 1;
+    let t = BM_T[e];
+    let end = BEAM_WARN + BEAM_GROW + BEAM_SHOW + BEAM_SHRINK;
+    if t > end {
+        kill_beams(boma, e);
+        return;
+    }
+    // 横幅: 合図の間は細く、そのあとふくらんで、最後に細くなる
+    let width = if t <= BEAM_WARN {
+        BEAM_THIN
+    } else if t <= BEAM_WARN + BEAM_GROW {
+        BEAM_THIN + (BEAM_WIDE - BEAM_THIN) * (t - BEAM_WARN) as f32 / BEAM_GROW as f32
+    } else if t <= BEAM_WARN + BEAM_GROW + BEAM_SHOW {
+        BEAM_WIDE
+    } else {
+        let r = (end - t) as f32 / BEAM_SHRINK as f32;
+        BEAM_THIN + (BEAM_WIDE - BEAM_THIN) * r
+    };
+    let base = BM_BASE[e];
+    let freeze_at = SWORD_CANDIDATES[SWORD_PICK].2;
+    let scale = SWORD_CANDIDATES[SWORD_PICK].3;
+    for b in 0..MAX_BEAMS {
+        if !BM_ON[e][b] {
+            continue;
+        }
+        let x = BM_X[e][b];
+        // ビームが現れた瞬間に、1発の攻撃判定（2フレーム後に消える）
+        if t == BEAM_WARN + 1 {
+            let slot = b % REMOTE_ATTACK_IDS.len();
+            beam_attack(fighter, REMOTE_ATTACK_IDS[slot], x, base + BEAM_BOTTOM, base + BEAM_TOP);
+            REMOTE_CLEAR[e][slot] = 2;
+            flash(boma, x, base + 10.0, 1.0);
+        }
+        let mut h = BM_EFF[e][b];
+        if h == 0 || !EffectModule::is_exist_effect(boma, h) {
+            h = beam_effect(boma, x, base);
+            BM_EFF[e][b] = h;
+            BM_AGE[e][b] = 0;
+        }
+        if h != 0 {
+            // エフェクトのもとの形は上向きなので、縦 = y を長く、横 = x と z を幅に
+            let w = scale * width;
+            EffectModule::set_scale(boma, h, &Vector3f { x: w, y: scale * BEAM_LEN_SCALE, z: w });
+            let rate = if BM_AGE[e][b] >= freeze_at { 0.0 } else { 1.0 };
+            EffectModule::set_rate(boma, h, rate);
+            BM_AGE[e][b] += 1;
+        }
+    }
+}
+
 /// 弱連打の締めの斬撃を動かす
 unsafe fn update_crescent(fighter: &mut L2CFighterCommon, e: usize) {
     let boma = fighter.module_accessor;
@@ -613,6 +764,10 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     }
     if (st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY) && CR_ON[e] {
         kill_crescent(boma, e);
+    }
+    if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
+        kill_beams(boma, e);
+        BM_COOL[e] = 0;
     }
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
         for k in 0..MAX_SWORDS {
@@ -813,6 +968,12 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
 
     update_swords(fighter, e);
     update_crescent(fighter, e);
+
+    // 上強: 光の柱（ビームが休み中でなければ）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 && started && BM_COOL[e] <= 0 {
+        start_beams(boma, e, x, y);
+    }
+    update_beams(fighter, e);
 }
 
 /// つかみ攻撃。7番目のカラーだけ、ヒットの見た目を魔法属性にする（ダメージなどは同じ）
