@@ -36,12 +36,16 @@
 //     下空中  : 1フレームごとに横へずれて分身に見せ、横に広い攻撃判定で連続ヒット
 //     下強    : 一番近い敵を真上に打ち上げ、2秒間操作できなくする
 //     前投げ  : 少し待ってから、投げた敵を泡で包んで止める（追撃のチャンス）
+//     上アピール: 丸太を4本、敵の上から落とす
+//     横アピール: 一番遠い敵の頭上から、こどもリンクの爆弾を落とす
+//     回避    : 忍術がたまっている間は、速く動いて後隙なし（忍術は使わない）
+//   忍術がたまった瞬間、0.5秒ほど体が青く光る
 
 use smash::app::{self, lua_bind::*, sv_battle_object, utility};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use smash::lua2cpp::L2CFighterCommon;
-use smash::phx::{Hash40, Vector2f, Vector3f};
+use smash::lua2cpp::{L2CFighterCommon, L2CWeaponCommon};
+use smash::phx::{Hash40, Vector2f, Vector3f, Vector4f};
 use smash_script::*;
 use smashline::*;
 
@@ -101,7 +105,7 @@ const GRAB_REACH: f32 = 45.0;
 const FSMASH_POWER_MUL: f32 = 2.0;
 
 /// 上スマ: 水の玉の数・出す間隔、飛び方
-const USMASH_BALLS: i32 = 9;
+const USMASH_BALLS: i32 = 12; // うち半分はばらまき、半分は一番近い敵の方へ
 const USMASH_BALL_GAP: i32 = 2;
 const USMASH_SPREAD_X: f32 = 0.35;
 const USMASH_SPREAD_RAND: f32 = 0.15;
@@ -125,13 +129,48 @@ const DTILT_LOCK_FRAMES: i32 = 120; // 操作できない時間（2秒）
 const DSMASH_ICE_DELAY: i32 = 15;
 
 /// 前投げ: 投げ始めてから泡で止めるまでのフレーム、止めておく時間
-const FTHROW_BUBBLE_WAIT: i32 = 22;
+const FTHROW_BUBBLE_WAIT: i32 = 60;
 const BUBBLE_FRAMES: i32 = 100;
 /// 泡の見た目に使うエフェクトの名前の候補（ゲームにない名前は出ないだけ）
 const BUBBLE_EFFECTS: [&str; 3] = ["gekkouga_attack_air_n", "gekkouga_water_ball", "sys_hit_aqua"];
+const BUBBLE_SCALE: f32 = 2.2;
 
 /// 空中N の手裏剣が、敵に触れたときに与えるダメージ
 const NAIR_TOUCH_DAMAGE: f32 = 7.0;
+
+/// 下B: 使ってから回復するまでのフレーム
+const HEAL_DELAY: i32 = 15;
+/// 回避: 忍術がたまっているときの、回避の速さと、行動できるようになるモーションのフレーム
+const DODGE_RATE: f32 = 1.6;
+const DODGE_CANCEL_SPOT: f32 = 18.0; // その場回避
+const DODGE_CANCEL_ROLL: f32 = 16.0; // 前後の回避
+const DODGE_CANCEL_AIR: f32 = 30.0; // 空中回避
+/// 忍術がたまった瞬間、体が青く光る時間
+const CHARGE_TINT_FRAMES: i32 = 30;
+/// DA の爆発を置く間隔（距離）
+const DASH_BOMB_SPACING: f32 = 14.0;
+/// 下強: 打ち上げた敵の動きの遅さ（2 = 0.5倍速）
+const DTILT_SLOW: u8 = 2;
+/// 弱の手裏剣のダメージの倍率（最小溜め 3% → 約 1%）
+const JAB_POWER_MUL: f32 = 0.34;
+/// 空中N: 手裏剣を放つフレーム
+const NAIR_FIRE_FRAME: i32 = 8;
+/// 上スマ: 一番近い敵へ向かう玉の、ばらつき
+const USMASH_AIM_RAND: f32 = 0.35;
+/// 上強: 敵の中心から、こちら側へずらして狙う距離
+const UTILT_AIM_BEFORE: f32 = 14.0;
+/// 上アピール: 丸太の数・落とす間隔・高さ・ダメージ
+const LOG_COUNT: i32 = 4;
+const LOG_GAP: i32 = 8;
+const DROP_HEIGHT: f32 = 70.0;
+const LOG_DAMAGE: f32 = 10.0;
+/// 横アピール: 爆弾のダメージ・爆発の大きさ
+const YLBOMB_DAMAGE: f32 = 12.0;
+const YLBOMB_SIZE: f32 = 14.0;
+/// 落ちてくる手裏剣の傾きが逆に見えたら -1.0 にする
+const SH_ROT_SIGN: f32 = 1.0;
+/// 前投げ: 投げた敵が手から離れてから、泡で止めるまでのフレーム
+const FTHROW_AFTER_RELEASE: i32 = 12;
 
 /// 下B: 回復する量
 const HEAL_TOTAL: f32 = 25.0;
@@ -164,6 +203,8 @@ const REMOTE_ATTACK_IDS: [u64; 2] = [6, 7];
 extern "C" {
     #[link_name = "\u{1}_ZN3lib9SingletonIN3app14FighterManagerEE9instance_E"]
     static FIGHTER_MANAGER: *mut app::FighterManager;
+    #[link_name = "\u{1}_ZN3lib9SingletonIN3app11ItemManagerEE9instance_E"]
+    static ITEM_MANAGER: *mut app::ItemManager;
 }
 
 // ゲッコウガ（プレイヤー番号ごと）
@@ -204,6 +245,24 @@ const M_DOWNB: i32 = 17;
 const M_DAIR: i32 = 18;
 const M_DTILT: i32 = 19;
 const M_FTHROW: i32 = 20;
+const M_UTAUNT: i32 = 21;
+const M_STAUNT: i32 = 22;
+static mut HEAL_WAIT: [i32; 8] = [0; 8];
+static mut TINT_T: [i32; 8] = [0; 8];
+static mut DASH_DIST: [f32; 8] = [0.0; 8];
+static mut FTHROW_RELEASED: [bool; 8] = [false; 8];
+static mut LOG_LEFT: [i32; 8] = [0; 8];
+static mut LOG_T: [i32; 8] = [0; 8];
+static mut YLB_T: [i32; 8] = [0; 8];
+// 落ちてくるアイテム（丸太・爆弾）
+const MAX_FI: usize = 8;
+const FI_LOG: i32 = 1;
+const FI_BOMB: i32 = 2;
+static mut FI_ID: [[u32; MAX_FI]; 8] = [[0; MAX_FI]; 8];
+static mut FI_KIND: [[i32; MAX_FI]; 8] = [[0; MAX_FI]; 8];
+static mut FI_AGE: [[i32; MAX_FI]; 8] = [[0; MAX_FI]; 8];
+static mut FI_LASTY: [[f32; MAX_FI]; 8] = [[0.0; MAX_FI]; 8];
+static mut FI_STILL: [[i32; MAX_FI]; 8] = [[0; MAX_FI]; 8];
 static mut DSM_T: [i32; 8] = [0; 8]; // 下スマを放ってからのフレーム
 static mut BTHROW_TGT: [i32; 8] = [-1; 8]; // 後ろ投げで投げた敵
 static mut FTHROW_TGT: [i32; 8] = [-1; 8]; // 前投げで投げた敵
@@ -542,6 +601,10 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_NB
     } else if st == *FIGHTER_STATUS_KIND_THROW && m == hash40("throw_f") {
         M_FTHROW
+    } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_hi_l") || m == hash40("appeal_hi_r")) {
+        M_UTAUNT
+    } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_s_l") || m == hash40("appeal_s_r")) {
+        M_STAUNT
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_HI4_START || st == *FIGHTER_STATUS_KIND_ATTACK_HI4_HOLD {
         M_USMASH
     } else if st == *FIGHTER_STATUS_KIND_SPECIAL_LW {
@@ -610,6 +673,7 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         if down && !CHARGE_DONE[e] && frame >= CHARGE_FRAMES {
             CHARGE_DONE[e] = true;
             NINJUTSU_T[e] = NINJUTSU_FRAMES;
+            TINT_T[e] = CHARGE_TINT_FRAMES;
             effect_on_body(boma, "sys_hit_elec", 1.5);
             effect_on_body(boma, "sys_smash_flash", 1.5);
         }
@@ -676,13 +740,51 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         }
     }
 
+    // 下B: 少し待ってから回復
+    if HEAL_WAIT[e] > 0 {
+        HEAL_WAIT[e] -= 1;
+        if HEAL_WAIT[e] == 0 {
+            start_heal(fighter, e);
+        }
+    }
+
+    // 上アピールの丸太・横アピールの爆弾
+    update_drops(fighter, e);
+
+    // 忍術がたまった瞬間の、青い光
+    if TINT_T[e] > 0 {
+        TINT_T[e] -= 1;
+        if TINT_T[e] > 0 {
+            let c = Vector4f { x: 0.2, y: 0.5, z: 1.0, w: 0.6 };
+            ColorBlendModule::set_main_color(fighter.module_accessor, &c, &c, 1.0, 1.0, 10, true);
+        } else {
+            ColorBlendModule::cancel_main_color(fighter.module_accessor, 0);
+        }
+    }
+
+    // 回避: 忍術がたまっていれば、速く動いて、後隙なしで動ける（忍術は使わない）
+    fast_dodge(fighter.module_accessor, e);
+
     // 上スマの水の玉
     update_water_balls(fighter, e);
 
     // 前投げ: 少し待ってから、投げた敵を泡で止める
     if FTHROW_WAIT[e] > 0 {
         FTHROW_WAIT[e] -= 1;
-        if FTHROW_WAIT[e] == 0 {
+        if !FTHROW_RELEASED[e] {
+            // まだつかまれている（投げられている途中）か
+            let held = match fighter_at(FTHROW_TGT[e]) {
+                Some(t) => {
+                    let ts = StatusModule::status_kind(t);
+                    ts == *FIGHTER_STATUS_KIND_THROWN || ts == *FIGHTER_STATUS_KIND_CAPTURE_WAIT || ts == *FIGHTER_STATUS_KIND_CAPTURE_PULLED || ts == *FIGHTER_STATUS_KIND_CAPTURE_DAMAGE
+                }
+                None => false,
+            };
+            if !held || FTHROW_WAIT[e] == 0 {
+                FTHROW_RELEASED[e] = true;
+                FTHROW_WAIT[e] = FTHROW_AFTER_RELEASE;
+            }
+        } else if FTHROW_WAIT[e] == 0 {
             start_bubble(fighter.module_accessor, e, FTHROW_TGT[e]);
         }
     }
@@ -784,24 +886,34 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
         BTHROW_LEFT[e] = 4;
         BTHROW_T[e] = 18;
         // つかんでいる敵（一番近い敵）を覚えて、その敵だけを狙う
-        BTHROW_TGT[e] = nearest_enemy(boma, e, PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 8.0, 50.0);
+        BTHROW_TGT[e] = grabbed_enemy(boma, e);
     } else if kind == M_FTHROW {
-        FTHROW_TGT[e] = nearest_enemy(boma, e, PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 8.0, 50.0);
+        FTHROW_TGT[e] = grabbed_enemy(boma, e);
+        // 投げた敵が手から離れるのを待ってから、少しして泡で止める（最大 FTHROW_BUBBLE_WAIT フレーム待つ）
         FTHROW_WAIT[e] = if FTHROW_TGT[e] >= 0 { FTHROW_BUBBLE_WAIT } else { 0 };
+        FTHROW_RELEASED[e] = false;
     } else if kind == M_DSMASH {
         DSM_T[e] = 0;
+    } else if kind == M_UTAUNT {
+        LOG_LEFT[e] = LOG_COUNT;
+        LOG_T[e] = 6;
+    } else if kind == M_STAUNT {
+        YLB_T[e] = 8;
     } else if kind == M_UTHROW {
         UTHROW_T[e] = 16;
-        UTHROW_TGT[e] = nearest_enemy(boma, e, PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 8.0, 50.0);
+        UTHROW_TGT[e] = grabbed_enemy(boma, e);
     } else if kind == M_NB {
         start_b_watch(boma, e);
     } else if kind == M_DOWNB {
-        start_heal(fighter, e);
+        HEAL_WAIT[e] = HEAL_DELAY;
     } else if kind == M_DAIR {
         DAIR_OFF[e] = 0.0;
+        // 分身している間は無敵（体の当たり判定が広がって見えるのを補う）
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_XLU), 0);
     } else if kind == M_DASH {
         DASH_PREV_X[e] = PostureModule::pos_x(boma);
         DASH_ADDED[e] = 0.0;
+        DASH_DIST[e] = 0.0;
         // 敵を押さずに、すり抜ける
         JostleModule::set_status(boma, false);
         JOSTLE_OFF[e] = true;
@@ -838,7 +950,7 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                     REPEAT_PIN[v] = (PostureModule::pos_x(t), PostureModule::pos_y(t));
                     if MOVE_KIND[e] == M_SIDEB {
                         REPEAT_LEFT[v] = SIDEB_REPEAT_COUNT;
-                        REPEAT_T[v] = SIDEB_REPEAT_EVERY;
+                        REPEAT_T[v] = 1; // 1回目は、すぐに
                         effect_on_body(t, "sys_smash_flash", 0.8);
                     } else {
                         REPEAT_LEFT[v] = BAIR_REPEAT_COUNT;
@@ -874,13 +986,16 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                 DASH_ADDED[e] = 0.0;
             }
             // 通った跡に、爆発を残す（動いている間だけ。止まった場所には置かない）
-            if MOVE_T[e] % DASH_BOMB_EVERY == 0 && natural.abs() > 0.6 {
+            DASH_DIST[e] += (natural * DASH_SPEED_MUL).abs();
+            if natural.abs() > 0.6 && DASH_DIST[e] >= DASH_BOMB_SPACING {
+                DASH_DIST[e] -= DASH_BOMB_SPACING;
                 if let Some(s) = BOMB_T[e].iter().position(|&t| t == 0) {
                     BOMB_POS[e][s] = (PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 6.0);
                     BOMB_T[e][s] = DASH_BOMB_DELAY;
                     effect_at(boma, "sys_smash_flash", BOMB_POS[e][s].0, BOMB_POS[e][s].1, 0.4, Some((0.4, 0.9, 1.0)));
                 }
             }
+            let _ = DASH_BOMB_EVERY;
         }
         M_FSMASH if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && MOVE_HIT[e] => {
             // 攻撃力 2倍（放っている間ずっと）
@@ -916,7 +1031,9 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                 let x = PostureModule::pos_x(boma) + lr * 8.0;
                 let y = PostureModule::pos_y(boma) + 7.0 + (rand01() * 2.0 - 1.0) * 2.0;
                 let a = (rand01() * 2.0 - 1.0) * JAB_SPREAD_DEG.to_radians();
-                spawn_shuriken(fighter, e, x, y, lr * 3.2 * a.cos(), 3.2 * a.sin(), 0.0, 0.7, 45, SH_STRAIGHT, FX_NONE);
+                if let Some(s) = spawn_shuriken(fighter, e, x, y, lr * 3.2 * a.cos(), 3.2 * a.sin(), 0.0, 0.7, 45, SH_STRAIGHT, FX_NONE) {
+                    SH_POWER[s] = JAB_POWER_MUL;
+                }
             }
         }
         M_DTILT => {
@@ -951,7 +1068,7 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
         }
         M_NAIR => {
             // 最大溜めの手裏剣を8枚、45度ずつ全方向へ
-            if MOVE_T[e] == 4 {
+            if MOVE_T[e] == NAIR_FIRE_FRAME {
                 let x = PostureModule::pos_x(boma);
                 let y = PostureModule::pos_y(boma) + 8.0;
                 for k in 0..8 {
@@ -966,9 +1083,9 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
             // 弱い手裏剣を、真下へたくさん
             if MOVE_T[e] >= 3 && MOVE_T[e] <= 30 && MOVE_T[e] % 3 == 0 {
                 //   ほんの少しだけ、ランダムに広がる。手裏剣は下向きに傾ける
-                let x = PostureModule::pos_x(boma) + (rand01() * 2.0 - 1.0) * 3.0;
+                let x = PostureModule::pos_x(boma) + (rand01() * 2.0 - 1.0) * 6.0;
                 let y = PostureModule::pos_y(boma);
-                let vx = (rand01() * 2.0 - 1.0) * 0.4;
+                let vx = (rand01() * 2.0 - 1.0) * 0.9;
                 if let Some(s) = spawn_shuriken(fighter, e, x, y, vx, -4.0, 0.0, 0.6, 30, SH_STRAIGHT, FX_NONE) {
                     SH_ROT[s] = true;
                 }
@@ -1134,6 +1251,8 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
                     // 当たった（シールドや回避でかわされたら、何もしない）
                     LOCK_WAIT[v] = 0;
                     LOCK_LEFT[v] = DTILT_LOCK_FRAMES;
+                    // その敵だけ、ゆっくり動く（ふわっと浮く）
+                    SlowModule::set_whole(t, DTILT_SLOW, DTILT_LOCK_FRAMES);
                 }
             } else {
                 LOCK_LEFT[v] -= 1;
@@ -1209,6 +1328,8 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         LOCK_LEFT[e] = 0;
         LOCK_WAIT[e] = 0;
         BUB_LEFT[e] = 0;
+        TINT_T[e] = 0;
+        HEAL_WAIT[e] = 0;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
@@ -1234,10 +1355,222 @@ unsafe fn end_move(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     if MOVE_KIND[e] == M_FSMASH {
         AttackModule::set_power_mul(boma, 1.0);
     }
+    if MOVE_KIND[e] == M_DAIR {
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
+    }
     if MOVE_KIND[e] == M_DAIR && DAIR_OFF[e] != 0.0 {
         // ずらしていた分を戻す
         PostureModule::add_pos(boma, &Vector3f { x: -DAIR_OFF[e], y: 0.0, z: 0.0 });
         DAIR_OFF[e] = 0.0;
+    }
+}
+
+/// つかんでいる（投げている）敵。分からなければ、一番近い敵
+unsafe fn grabbed_enemy(boma: *mut app::BattleObjectModuleAccessor, e: usize) -> i32 {
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma) + 8.0;
+    let mut best = -1;
+    let mut best_d = 60.0 * 60.0;
+    for i in 0..fighter_count() {
+        let t = match fighter_at(i) {
+            Some(t) => t,
+            None => continue,
+        };
+        if !is_enemy(boma, e, i, t) {
+            continue;
+        }
+        let ts = StatusModule::status_kind(t);
+        let held = ts == *FIGHTER_STATUS_KIND_THROWN
+            || ts == *FIGHTER_STATUS_KIND_CAPTURE_WAIT
+            || ts == *FIGHTER_STATUS_KIND_CAPTURE_PULLED
+            || ts == *FIGHTER_STATUS_KIND_CAPTURE_DAMAGE;
+        if !held {
+            continue;
+        }
+        let dx = PostureModule::pos_x(t) - x;
+        let dy = PostureModule::pos_y(t) + 8.0 - y;
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d {
+            best = i;
+            best_d = d2;
+        }
+    }
+    if best >= 0 {
+        best
+    } else {
+        nearest_enemy(boma, e, x, y, 50.0)
+    }
+}
+
+/// 回避: 忍術がたまっていれば、速く動いて、無敵が終わったらすぐ動ける
+unsafe fn fast_dodge(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    if NINJUTSU_T[e] <= 0 {
+        return;
+    }
+    let st = StatusModule::status_kind(boma);
+    let cancel = if st == *FIGHTER_STATUS_KIND_ESCAPE {
+        DODGE_CANCEL_SPOT
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE_F || st == *FIGHTER_STATUS_KIND_ESCAPE_B {
+        DODGE_CANCEL_ROLL
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR {
+        DODGE_CANCEL_AIR
+    } else {
+        return;
+    };
+    MotionModule::set_rate(boma, DODGE_RATE);
+    if MotionModule::frame(boma) >= cancel {
+        CancelModule::enable_cancel(boma);
+    }
+}
+
+// ---------------------------------------------------------------
+// 上アピール: 丸太を4本、敵の上から落とす / 横アピール: 一番遠い敵の上から爆弾を落とす
+// ---------------------------------------------------------------
+/// アイテムを1つ出して、(x, y) から落とす
+unsafe fn drop_item_at(boma: *mut app::BattleObjectModuleAccessor, e: usize, kind: i32, item_kind: i32, x: f32, y: f32) {
+    if ItemModule::is_have_item(boma, 0) {
+        return;
+    }
+    let slot = match FI_ID[e].iter().position(|&id| id == 0) {
+        Some(k) => k,
+        None => return,
+    };
+    ItemModule::have_item(boma, app::ItemKind(item_kind), 0, 0, false, false);
+    if !ItemModule::is_have_item(boma, 0) {
+        return;
+    }
+    let id = ItemModule::get_have_item_id(boma, 0) as u32;
+    ItemModule::drop_item(boma, 0.0, 0.0, 0);
+    if ItemModule::is_have_item(boma, 0) {
+        ItemModule::eject_have_item(boma, 0, false, false);
+    }
+    if id == 0 || !sv_battle_object::is_active(id) {
+        return;
+    }
+    let ib = sv_battle_object::module_accessor(id);
+    if ib.is_null() {
+        return;
+    }
+    PostureModule::set_pos(ib, &Vector3f { x, y, z: 0.0 });
+    KineticModule::clear_speed_all(ib);
+    // 拾えないようにする
+    AreaModule::enable_area(ib, *ITEM_AREA_KIND_PICKUP, false, -1);
+    FI_ID[e][slot] = id;
+    FI_KIND[e][slot] = kind;
+    FI_AGE[e][slot] = 0;
+    FI_LASTY[e][slot] = y;
+    FI_STILL[e][slot] = 0;
+    effect_at(boma, "sys_smash_flash", x, y, 0.8, Some((0.6, 0.8, 1.0)));
+}
+
+/// 敵の番号の一覧（場にいる敵だけ）
+unsafe fn enemy_list(boma: *mut app::BattleObjectModuleAccessor, e: usize) -> ([i32; 8], usize) {
+    let mut list = [-1; 8];
+    let mut n = 0;
+    for i in 0..fighter_count() {
+        if let Some(t) = fighter_at(i) {
+            if is_enemy(boma, e, i, t) {
+                list[n] = i;
+                n += 1;
+            }
+        }
+    }
+    (list, n)
+}
+
+unsafe fn remove_drop(e: usize, k: usize) {
+    let id = FI_ID[e][k];
+    FI_ID[e][k] = 0;
+    if id != 0 && sv_battle_object::is_active(id) && !ITEM_MANAGER.is_null() {
+        ItemManager::remove_item_from_id(ITEM_MANAGER, id);
+    }
+}
+
+unsafe fn update_drops(fighter: &mut L2CFighterCommon, e: usize) {
+    let boma = fighter.module_accessor;
+    // 上アピール: 丸太を少しずつ落とす（敵を順番に狙う）
+    if LOG_LEFT[e] > 0 {
+        LOG_T[e] -= 1;
+        if LOG_T[e] <= 0 {
+            LOG_T[e] = LOG_GAP;
+            let (list, n) = enemy_list(boma, e);
+            if n > 0 {
+                let k = (LOG_COUNT - LOG_LEFT[e]) as usize;
+                if let Some((tx, ty)) = body_pos(list[k % n]) {
+                    let x = tx + (rand01() * 2.0 - 1.0) * 10.0;
+                    drop_item_at(boma, e, FI_LOG, *ITEM_KIND_LOG, x, ty + DROP_HEIGHT);
+                }
+            }
+            LOG_LEFT[e] -= 1;
+        }
+    }
+    // 横アピール: 一番遠い敵の頭上から、少し横にずらして爆弾を落とす
+    if YLB_T[e] > 0 {
+        YLB_T[e] -= 1;
+        if YLB_T[e] == 0 {
+            let (list, n) = enemy_list(boma, e);
+            let gx = PostureModule::pos_x(boma);
+            let gy = PostureModule::pos_y(boma);
+            let mut far = -1;
+            let mut far_d = -1.0;
+            for k in 0..n {
+                if let Some((tx, ty)) = body_pos(list[k]) {
+                    let d = (tx - gx) * (tx - gx) + (ty - gy) * (ty - gy);
+                    if d > far_d {
+                        far = list[k];
+                        far_d = d;
+                    }
+                }
+            }
+            if let Some((tx, ty)) = body_pos(far) {
+                let x = tx + (rand01() * 2.0 - 1.0) * 15.0;
+                drop_item_at(boma, e, FI_BOMB, *ITEM_KIND_YOUNGLINKBOMB, x, ty + DROP_HEIGHT);
+            }
+        }
+    }
+    // 落ちているアイテム: 敵に当たったら（爆弾は、地面に着いても）効果を出して消す
+    for k in 0..MAX_FI {
+        let id = FI_ID[e][k];
+        if id == 0 {
+            continue;
+        }
+        if !sv_battle_object::is_active(id) {
+            FI_ID[e][k] = 0;
+            continue;
+        }
+        let ib = sv_battle_object::module_accessor(id);
+        if ib.is_null() {
+            FI_ID[e][k] = 0;
+            continue;
+        }
+        FI_AGE[e][k] += 1;
+        let x = PostureModule::pos_x(ib);
+        let y = PostureModule::pos_y(ib);
+        // 止まっている（地面に着いた）フレームを数える
+        if (y - FI_LASTY[e][k]).abs() < 0.05 && FI_AGE[e][k] > 5 {
+            FI_STILL[e][k] += 1;
+        } else {
+            FI_STILL[e][k] = 0;
+        }
+        FI_LASTY[e][k] = y;
+        let hit = nearest_enemy(boma, e, x, y + 4.0, 14.0) >= 0;
+        if FI_KIND[e][k] == FI_LOG {
+            if hit {
+                effect_at(boma, "sys_hit_normal_s", x, y + 4.0, 1.2, None);
+                effect_at(boma, "sys_smash_flash", x, y + 4.0, 0.8, None);
+                remote_attack(fighter, e, x, y + 4.0, LOG_DAMAGE, 80, 60, 40, 12.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_KICK);
+                remove_drop(e, k);
+            } else if FI_STILL[e][k] > 40 || FI_AGE[e][k] > 240 {
+                effect_at(boma, "sys_dash_smoke", x, y, 1.0, None);
+                remove_drop(e, k);
+            }
+        } else {
+            if hit || FI_STILL[e][k] > 2 || FI_AGE[e][k] > 180 {
+                effect_at(boma, "sys_bomb_b", x, y + 4.0, 1.0, None);
+                remote_attack(fighter, e, x, y + 4.0, YLBOMB_DAMAGE, 361, 70, 50, YLBOMB_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_BOMB);
+                remove_drop(e, k);
+            }
+        }
     }
 }
 
@@ -1254,10 +1587,16 @@ unsafe fn start_bubble(boma: *mut app::BattleObjectModuleAccessor, e: usize, i: 
     BUB_BY[v] = e;
     BUB_POS[v] = (PostureModule::pos_x(t), PostureModule::pos_y(t));
     let (x, y) = (BUB_POS[v].0, BUB_POS[v].1 + 8.0);
+    // 泡のエフェクトは、止める敵の体につける（ゲッコウガの動きが変わっても消えないように）
     for k in 0..BUBBLE_EFFECTS.len() {
-        BUB_EFF[v][k] = effect_at_h(boma, BUBBLE_EFFECTS[k], x, y, 2.2);
+        BUB_EFF[v][k] = bubble_effect(t, BUBBLE_EFFECTS[k]);
     }
     effect_at(boma, "sys_smash_flash", x, y, 1.2, Some((0.5, 0.8, 1.0)));
+}
+
+unsafe fn bubble_effect(t: *mut app::BattleObjectModuleAccessor, name: &str) -> u32 {
+    let zero = Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+    EffectModule::req_on_joint(t, Hash40::new(name), Hash40::new("hip"), &zero, &zero, BUBBLE_SCALE, &zero, &zero, false, 0, 0, 0) as u32
 }
 
 /// 泡の中の敵を止めておく（ゲッコウガの処理で呼ぶ）
@@ -1267,12 +1606,13 @@ unsafe fn update_bubble(boma: *mut app::BattleObjectModuleAccessor, e: usize, v:
     }
     BUB_LEFT[v] -= 1;
     let age = BUBBLE_FRAMES - BUB_LEFT[v];
-    // 泡のエフェクトは、少し広がったところで止める（泡に見えるように）
-    if age == 4 {
-        for k in 0..BUBBLE_EFFECTS.len() {
-            if BUB_EFF[v][k] != 0 {
-                EffectModule::set_rate(boma, BUB_EFF[v][k], 0.0);
-            }
+    // 泡のエフェクトは、少し広がったところで止める（泡に見えるように）。消えてしまったら出し直す
+    for k in 0..BUBBLE_EFFECTS.len() {
+        let h = BUB_EFF[v][k];
+        if BUB_LEFT[v] > 0 && (h == 0 || !EffectModule::is_exist_effect(t, h)) && age % 4 == 0 {
+            BUB_EFF[v][k] = bubble_effect(t, BUBBLE_EFFECTS[k]);
+        } else if h != 0 && age % 4 == 2 {
+            EffectModule::set_rate(t, h, 0.0);
         }
     }
     if BUB_LEFT[v] > 0 {
@@ -1286,7 +1626,7 @@ unsafe fn update_bubble(boma: *mut app::BattleObjectModuleAccessor, e: usize, v:
         MotionModule::set_rate(t, 1.0);
         for k in 0..BUBBLE_EFFECTS.len() {
             if BUB_EFF[v][k] != 0 {
-                EffectModule::kill(boma, BUB_EFF[v][k], false, false);
+                EffectModule::kill(t, BUB_EFF[v][k], false, false);
                 BUB_EFF[v][k] = 0;
             }
         }
@@ -1310,13 +1650,24 @@ unsafe fn update_water_balls(fighter: &mut L2CFighterCommon, e: usize) {
         USMASH_T[e] -= 1;
         if USMASH_T[e] <= 0 {
             USMASH_T[e] = USMASH_BALL_GAP;
-            let k = USMASH_BALLS - USMASH_LEFT[e]; // 0〜8
+            let k = USMASH_BALLS - USMASH_LEFT[e]; // 0〜11
             USMASH_LEFT[e] -= 1;
-            let side = (k as f32 - (USMASH_BALLS - 1) as f32 / 2.0) * 0.5;
-            let vx = side * USMASH_SPREAD_X + (rand01() * 2.0 - 1.0) * USMASH_SPREAD_RAND;
-            let vy = USMASH_SPEED_Y_MIN + rand01() * (USMASH_SPEED_Y_MAX - USMASH_SPEED_Y_MIN);
             let x = PostureModule::pos_x(boma);
             let y = PostureModule::pos_y(boma) + USMASH_HEIGHT;
+            let vy = USMASH_SPEED_Y_MIN + rand01() * (USMASH_SPEED_Y_MAX - USMASH_SPEED_Y_MIN);
+            let half = USMASH_BALLS / 2;
+            let i = nearest_enemy(boma, e, x, y, 400.0);
+            let vx = if k % 2 == 1 && body_pos(i).is_some() {
+                // 一番近い敵の方へ（落ちてくるまでの時間で割って、届く速さにする）＋少しばらつき
+                let (tx, _) = body_pos(i).unwrap();
+                let flight = 2.0 * vy / WBALL_GRAVITY;
+                ((tx - x) / flight).clamp(-3.0, 3.0) + (rand01() * 2.0 - 1.0) * USMASH_AIM_RAND
+            } else {
+                // 今まで通り、ばらまく
+                let j = k / 2;
+                let side = (j as f32 - (half - 1) as f32 / 2.0) * 0.8;
+                side * USMASH_SPREAD_X + (rand01() * 2.0 - 1.0) * USMASH_SPREAD_RAND
+            };
             if let Some(n) = WB_ON[e].iter().position(|&on| !on) {
                 WB_ON[e][n] = true;
                 WB_X[e][n] = x;
@@ -1440,6 +1791,7 @@ static mut SH_CHARGE: [f32; MAX_SH] = [0.0; MAX_SH];
 static mut SH_LOCK_TARGET: [i32; MAX_SH] = [-1; MAX_SH]; // 追いかける敵を決めておく（-1 = 一番近い敵）
 static mut SH_TOUCH_DMG: [f32; MAX_SH] = [0.0; MAX_SH]; // 敵に触れたときに与えるダメージ（0 = なし）
 static mut SH_ROT: [bool; MAX_SH] = [false; MAX_SH]; // 飛ぶ向きに合わせて、手裏剣を傾けるか
+static mut SH_POWER: [f32; MAX_SH] = [1.0; MAX_SH]; // 手裏剣のダメージの倍率
 static mut SH_PIN: [(f32, f32); MAX_SH] = [(0.0, 0.0); MAX_SH]; // 上投げ: 敵と一緒に上がっていく位置
 static mut SH_SPAWNED: [bool; MAX_SH] = [false; MAX_SH]; // こちらで出した手裏剣か（B で投げたものは false）
 
@@ -1532,6 +1884,7 @@ unsafe fn register(s: usize, e: usize, id: u32, x: f32, y: f32, vx: f32, vy: f32
     SH_LOCK_TARGET[s] = -1;
     SH_TOUCH_DMG[s] = 0.0;
     SH_ROT[s] = false;
+    SH_POWER[s] = 1.0;
 }
 
 /// 本物の手裏剣を1枚出して、飛ばす
@@ -1600,12 +1953,15 @@ unsafe fn place_shuriken(s: usize, wb: *mut app::BattleObjectModuleAccessor) {
     PostureModule::set_pos(wb, &Vector3f { x: SH_X[s], y: SH_Y[s], z: 0.0 });
     KineticModule::clear_speed_all(wb);
     PostureModule::set_scale(wb, SH_SCALE[s], false);
+    if SH_POWER[s] != 1.0 {
+        AttackModule::set_power_mul(wb, SH_POWER[s]);
+    }
     if SH_ROT[s] {
         // 飛ぶ向きに合わせて傾ける（右向きを基準に、z 軸で回す）
         if PostureModule::lr(wb) != 1.0 {
             PostureModule::set_lr(wb, 1.0);
         }
-        let deg = SH_VY[s].atan2(SH_VX[s]).to_degrees();
+        let deg = SH_VY[s].atan2(SH_VX[s]).to_degrees() * SH_ROT_SIGN;
         PostureModule::set_rot(wb, &Vector3f { x: 0.0, y: 0.0, z: deg }, 0);
         return;
     }
@@ -1614,6 +1970,20 @@ unsafe fn place_shuriken(s: usize, wb: *mut app::BattleObjectModuleAccessor) {
         if PostureModule::lr(wb) != lr {
             PostureModule::set_lr(wb, lr);
             PostureModule::update_rot_y_lr(wb);
+        }
+    }
+}
+
+/// 手裏剣自身の処理（ゲームが手裏剣の向きや位置を上書きしたあとに、もう一度こちらの値にする）
+unsafe extern "C" fn shuriken_frame(weapon: &mut L2CWeaponCommon) {
+    let wb = weapon.module_accessor;
+    for s in 0..MAX_SH {
+        if SH_ID[s] == 0 || !SH_CONTROL[s] || SH_VIRTUAL[s] {
+            continue;
+        }
+        if sv_battle_object::is_active(SH_ID[s]) && sv_battle_object::module_accessor(SH_ID[s]) == wb {
+            place_shuriken(s, wb);
+            return;
         }
     }
 }
@@ -1671,6 +2041,8 @@ unsafe fn start_b_watch(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
         }
     }
     B_WATCH[e] = 240;
+    // 忍術の B を出した印（白く光る）
+    effect_on_body(boma, "sys_smash_flash", 1.2);
 }
 
 /// 忍術の B で投げた手裏剣を見つけて、登録する
@@ -1679,7 +2051,16 @@ unsafe fn watch_b(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
         return;
     }
     B_WATCH[e] -= 1;
-    let (ids, n) = shuriken_ids(boma);
+    let (mut ids, mut n) = shuriken_ids(boma);
+    // 念のため、「今の手裏剣」として返ってくるものも候補に入れる
+    let a = ArticleModule::get_article(boma, *FIGHTER_GEKKOUGA_GENERATE_ARTICLE_SHURIKEN);
+    if !a.is_null() && n < 32 {
+        let id = Article::get_battle_object_id(a) as u32;
+        if !ids[..n].contains(&id) {
+            ids[n] = id;
+            n += 1;
+        }
+    }
     for k in 0..n {
         let id = ids[k];
         if id == 0 || is_registered(id) || B_IGNORE[e].contains(&id) {
@@ -1813,8 +2194,14 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                     let (mut dx, mut dy) = (lr, 0.0);
                     let i = nearest_enemy(boma, e, SH_X[s], SH_Y[s], 300.0);
                     if let Some((tx, ty)) = body_pos(i) {
-                        dx = tx - SH_X[s];
-                        dy = ty - SH_Y[s];
+                        // 敵の中心から、ゲッコウガ側へ少しずらした場所を狙う（敵の目の前で交差して広がる）
+                        let gx = PostureModule::pos_x(boma) - tx;
+                        let gy = PostureModule::pos_y(boma) + 8.0 - ty;
+                        let gl = (gx * gx + gy * gy).sqrt().max(0.01);
+                        let ax = tx + gx / gl * UTILT_AIM_BEFORE.min(gl);
+                        let ay = ty + gy / gl * UTILT_AIM_BEFORE.min(gl);
+                        dx = ax - SH_X[s];
+                        dy = ay - SH_Y[s];
                     }
                     let len = (dx * dx + dy * dy).sqrt().max(0.01);
                     SH_VX[s] = dx / len * HOVER_SHOT_SPEED;
@@ -2036,5 +2423,8 @@ pub fn main() {
     update_weapon_count(*FIGHTER_KIND_GEKKOUGA, *FIGHTER_GEKKOUGA_GENERATE_ARTICLE_SHURIKEN, SHURIKEN_LIMIT);
     Agent::new("fighter")
         .on_line(Main, fighter_frame)
+        .install();
+    Agent::new("gekkouga_shuriken")
+        .on_line(Main, shuriken_frame)
         .install();
 }
