@@ -34,6 +34,7 @@
 //     上スマ  : 水の玉を9個ばらまく
 //     下B     : 回復の音を鳴らしながら 25% 回復
 //     下空中  : 1フレームごとに横へずれて分身に見せ、横に広い攻撃判定で連続ヒット
+//     下強    : 一番近い敵を真上に打ち上げ、1.5秒間操作できなくする
 
 use smash::app::{self, lua_bind::*, sv_battle_object, utility};
 use smash::hash40;
@@ -113,6 +114,11 @@ const WBALL_HIT_RADIUS: f32 = 12.0;
 const WBALL_DAMAGE: f32 = 3.0;
 const WBALL_BURST_SIZE: f32 = 7.0;
 
+/// 下強: 一番近い敵を真上に打ち上げ、しばらく操作できなくする
+const DTILT_FIRE_FRAME: i32 = 6; // 下強を出してから何フレーム目に打ち上げるか
+const DTILT_DAMAGE: f32 = 8.0;
+const DTILT_LOCK_FRAMES: i32 = 90; // 操作できない時間（1.5秒）
+
 /// 下B: 回復する量
 const HEAL_TOTAL: f32 = 25.0;
 /// 回復の音の名前の候補
@@ -121,9 +127,10 @@ const HEAL_SOUNDS: [&str; 5] = ["se_item_food_eat", "se_common_heal", "se_item_h
 /// 下空中: 分身に見せるための横のずれ（1フレームごとに順番に）、連続ヒット
 const DAIR_OFFSETS: [f32; 5] = [0.0, 12.0, -12.0, 24.0, -24.0];
 const DAIR_HIT_START: i32 = 6;
-const DAIR_HIT_EVERY: i32 = 4;
-const DAIR_HIT_DAMAGE: f32 = 2.0;
-const DAIR_HIT_HALF_WIDTH: f32 = 30.0;
+const DAIR_HIT_EVERY: i32 = 2;
+const DAIR_HIT_DAMAGE: f32 = 1.2;
+const DAIR_HIT_HALF_WIDTH: f32 = 16.0;
+const DAIR_HIT_SIZE: f32 = 6.0;
 
 /// 下スマ: 氷の爆発の大きさ・ダメージ
 const ICE_BLAST_SIZE: f32 = 34.0;
@@ -181,6 +188,12 @@ const M_NB: i32 = 15;
 const M_USMASH: i32 = 16;
 const M_DOWNB: i32 = 17;
 const M_DAIR: i32 = 18;
+const M_DTILT: i32 = 19;
+// 下強で打ち上げた敵（[敵のプレイヤー番号]）
+static mut LOCK_LEFT: [i32; 8] = [0; 8]; // 操作できない残りフレーム
+static mut LOCK_WAIT: [i32; 8] = [0; 8]; // 当たったか確かめるまでの残りフレーム
+static mut LOCK_DMG: [f32; 8] = [0.0; 8]; // 打ち上げる前の %
+static mut LOCK_BY: [usize; 8] = [0; 8];
 
 // 上スマの水の玉
 static mut WB_ON: [[bool; WBALL_COUNT]; 8] = [[false; WBALL_COUNT]; 8];
@@ -213,6 +226,7 @@ static mut REPEAT_LEFT: [i32; 8] = [0; 8]; // 横B・空中後ろの連続ヒッ
 static mut REPEAT_T: [i32; 8] = [0; 8];
 static mut REPEAT_BY: [usize; 8] = [0; 8];
 static mut REPEAT_KIND: [i32; 8] = [0; 8]; // M_SIDEB か M_BAIR
+static mut REPEAT_PIN: [(f32, f32); 8] = [(0.0, 0.0); 8]; // 連続ヒットの間、敵を止めておく位置
 
 // DA の爆発（ゲッコウガごとに、いくつか同時に）
 const MAX_BOMBS: usize = 16;
@@ -450,10 +464,12 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_NAIR
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_hi") {
         M_UAIR
-    } else if st == *FIGHTER_STATUS_KIND_ATTACK || st == *FIGHTER_STATUS_KIND_ATTACK_100 {
+    } else if st == *FIGHTER_STATUS_KIND_ATTACK_100 {
         M_JAB
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 {
         M_UTILT
+    } else if st == *FIGHTER_STATUS_KIND_ATTACK_LW3 {
+        M_DTILT
     } else if st == *FIGHTER_STATUS_KIND_THROW && m == hash40("throw_b") {
         M_BTHROW
     } else if st == *FIGHTER_STATUS_KIND_THROW && m == hash40("throw_hi") {
@@ -477,10 +493,22 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
     clear_remote_attacks(boma, e);
 
     // 敵から受けるダメージが 2倍（増えた分と同じだけ、さらに足す）
+    //   足したダメージは、次のフレームになってから % に反映されるので、
+    //   「前の %」は読み直さずに「今の % ＋ 足した分」として覚える（読み直すと、足した分をまた2倍にしてしまう）
     let dmg = DamageModule::damage(boma, 0);
-    let diff = dmg - PREV_DAMAGE[e];
-    if diff > 0.01 && diff < 100.0 && st != *FIGHTER_STATUS_KIND_DEAD {
-        DamageModule::add_damage(boma, diff * (DAMAGE_TAKEN_MUL - 1.0), 0);
+    if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY || st == *FIGHTER_STATUS_KIND_REBIRTH {
+        PREV_DAMAGE[e] = -1.0;
+    } else if PREV_DAMAGE[e] < 0.0 {
+        PREV_DAMAGE[e] = dmg;
+    } else {
+        let diff = dmg - PREV_DAMAGE[e];
+        if diff > 0.01 && diff < 100.0 {
+            let extra = diff * (DAMAGE_TAKEN_MUL - 1.0);
+            DamageModule::add_damage(boma, extra, 0);
+            PREV_DAMAGE[e] = dmg + extra;
+        } else {
+            PREV_DAMAGE[e] = dmg;
+        }
     }
 
     // 撃墜されたら、忍術も透明も解除
@@ -566,7 +594,7 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
                 && (st == *FIGHTER_STATUS_KIND_ATTACK_S4_START || st == *FIGHTER_STATUS_KIND_ATTACK_S4_HOLD || st == *FIGHTER_STATUS_KIND_ATTACK_S4))
             || (MOVE_KIND[e] == M_USMASH
                 && (st == *FIGHTER_STATUS_KIND_ATTACK_HI4_START || st == *FIGHTER_STATUS_KIND_ATTACK_HI4_HOLD || st == *FIGHTER_STATUS_KIND_ATTACK_HI4))
-            || (MOVE_KIND[e] == M_JAB && (st == *FIGHTER_STATUS_KIND_ATTACK || st == *FIGHTER_STATUS_KIND_ATTACK_100))
+            || (MOVE_KIND[e] == M_JAB && st == *FIGHTER_STATUS_KIND_ATTACK_100)
             || (MOVE_KIND[e] == M_SIDEB
                 && (st == *FIGHTER_STATUS_KIND_SPECIAL_S
                     || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_S_ATTACK
@@ -725,6 +753,7 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                 M_SIDEB | M_BAIR => {
                     REPEAT_KIND[v] = MOVE_KIND[e];
                     REPEAT_BY[v] = e;
+                    REPEAT_PIN[v] = (PostureModule::pos_x(t), PostureModule::pos_y(t));
                     if MOVE_KIND[e] == M_SIDEB {
                         REPEAT_LEFT[v] = SIDEB_REPEAT_COUNT;
                         REPEAT_T[v] = SIDEB_REPEAT_EVERY;
@@ -751,16 +780,17 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
             // 4倍の速さ: ゲームが動かした移動量の 3倍を、位置ごと強制的に動かす（速度は変えない）
             // 敵を押さないので、そのまま貫いていく
             JostleModule::set_status(boma, false);
+            //   前のフレームの「動かす前の位置」から今の位置までの差 ＝ ゲームが動かした分 ＋ 前に足した分
             let x = PostureModule::pos_x(boma);
             let natural = (x - DASH_PREV_X[e]) - DASH_ADDED[e];
-            let add = natural * (DASH_SPEED_MUL - 1.0);
-            if add.abs() > 0.001 && add.abs() < 10.0 {
+            DASH_PREV_X[e] = x;
+            let add = (natural * (DASH_SPEED_MUL - 1.0)).clamp(-8.0, 8.0);
+            if add.abs() > 0.001 {
                 PostureModule::add_pos(boma, &Vector3f { x: add, y: 0.0, z: 0.0 });
                 DASH_ADDED[e] = add;
             } else {
                 DASH_ADDED[e] = 0.0;
             }
-            DASH_PREV_X[e] = PostureModule::pos_x(boma);
             // 通った跡に、爆発を残す
             if MOVE_T[e] % DASH_BOMB_EVERY == 0 {
                 if let Some(s) = BOMB_T[e].iter().position(|&t| t == 0) {
@@ -791,16 +821,34 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
             if MOVE_T[e] >= DAIR_HIT_START && (MOVE_T[e] - DAIR_HIT_START) % DAIR_HIT_EVERY == 0 {
                 let cx = PostureModule::pos_x(boma) - off;
                 let cy = PostureModule::pos_y(boma) + 4.0;
-                remote_attack_full(fighter, e, cx, cy, DAIR_HIT_DAMAGE, 361, 0, 15, 8.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP, 0.5, DAIR_HIT_HALF_WIDTH);
+                remote_attack_full(fighter, e, cx, cy, DAIR_HIT_DAMAGE, 361, 0, 15, DAIR_HIT_SIZE, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP, 0.5, DAIR_HIT_HALF_WIDTH);
             }
         }
         M_JAB => {
-            // 最小溜めの手裏剣を、どんどん前へ
+            // 百裂（連打）になったら、最小溜めの手裏剣をどんどん前へ
             if MOVE_T[e] % JAB_EVERY == 1 && MOVE_T[e] / JAB_EVERY < JAB_MAX {
                 let lr = PostureModule::lr(boma);
                 let x = PostureModule::pos_x(boma) + lr * 8.0;
                 let y = PostureModule::pos_y(boma) + 7.0;
                 spawn_shuriken(fighter, e, x, y, lr * 3.2, 0.0, 0.0, 0.7, 45, SH_STRAIGHT, FX_NONE);
+            }
+        }
+        M_DTILT => {
+            // 一番近い敵の足元から、真上に打ち上げる
+            if MOVE_T[e] == DTILT_FIRE_FRAME {
+                let i = nearest_enemy(boma, e, PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 8.0, 400.0);
+                if let Some(t) = fighter_at(i) {
+                    let v = i as usize;
+                    let tx = PostureModule::pos_x(t);
+                    let ty = PostureModule::pos_y(t);
+                    effect_at(boma, "sys_smash_flash", tx, ty + 2.0, 1.5, Some((0.3, 0.7, 1.0)));
+                    effect_at(boma, "sys_hit_aqua", tx, ty + 6.0, 1.5, None);
+                    remote_attack(fighter, e, tx, ty + 6.0, DTILT_DAMAGE, 90, 70, 70, 14.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_KICK);
+                    LOCK_DMG[v] = DamageModule::damage(t, 0);
+                    LOCK_WAIT[v] = 6;
+                    LOCK_LEFT[v] = 0;
+                    LOCK_BY[v] = e;
+                }
             }
         }
         M_UTILT => {
@@ -925,6 +973,8 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
                 CURSE_T[v] = 0;
                 CONFUSE_LEFT[v] = 0;
                 REPEAT_LEFT[v] = 0;
+                LOCK_LEFT[v] = 0;
+                LOCK_WAIT[v] = 0;
                 continue;
             }
         };
@@ -946,6 +996,11 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
 
         // 横B・空中後ろ: 同じ攻撃を何回も繰り返す（最後の1回で吹っ飛ばす）
         if REPEAT_LEFT[v] > 0 && REPEAT_BY[v] == e {
+            // 最後の1回まで、当たった場所に止めておく（全部当たるように。最後の1回で吹っ飛ぶ）
+            let (pxv, pyv) = REPEAT_PIN[v];
+            PostureModule::set_pos(t, &Vector3f { x: pxv, y: pyv, z: 0.0 });
+            KineticModule::clear_speed_all(t);
+            let (tx, ty) = (pxv, pyv + 8.0);
             REPEAT_T[v] -= 1;
             if REPEAT_T[v] <= 0 {
                 REPEAT_LEFT[v] -= 1;
@@ -961,6 +1016,29 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
                     // ヒットストップを長めにして、止まりながら打ちこむ見た目に
                     let (kbg, bkb) = if last { (80, 50) } else { (0, 5) };
                     remote_attack_hitlag(fighter, e, tx, ty, BAIR_REPEAT_DAMAGE, 361, kbg, bkb, 10.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_KICK, 1.5);
+                }
+            }
+        }
+
+        // 下強: 当たったら、しばらく操作できなくする（ふっとびの硬直を伸ばし続ける）
+        if LOCK_BY[v] == e && (LOCK_WAIT[v] > 0 || LOCK_LEFT[v] > 0) {
+            if LOCK_WAIT[v] > 0 {
+                LOCK_WAIT[v] -= 1;
+                if DamageModule::damage(t, 0) > LOCK_DMG[v] + 0.01 {
+                    // 当たった（シールドや回避でかわされたら、何もしない）
+                    LOCK_WAIT[v] = 0;
+                    LOCK_LEFT[v] = DTILT_LOCK_FRAMES;
+                    effect_on_body(t, "sys_hit_elec", 1.0);
+                }
+            } else {
+                LOCK_LEFT[v] -= 1;
+                let key = *FIGHTER_INSTANCE_WORK_ID_FLOAT_DAMAGE_REACTION_FRAME;
+                let left = LOCK_LEFT[v] as f32;
+                if WorkModule::get_float(t, key) < left {
+                    WorkModule::set_float(t, left, key);
+                }
+                if LOCK_LEFT[v] % 15 == 0 {
+                    effect_on_body(t, "sys_hit_elec", 0.5);
                 }
             }
         }
@@ -1026,6 +1104,8 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         CONFUSE_LEFT[e] = 0;
         REPEAT_LEFT[e] = 0;
         POISON_LEFT[e] = 0;
+        LOCK_LEFT[e] = 0;
+        LOCK_WAIT[e] = 0;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
@@ -1037,8 +1117,7 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         update_debuffs(fighter, e);
     }
 
-    // 前のフレームの % を残す（ダメージ 2倍と、当たった敵を見つけるのに使う）
-    PREV_DAMAGE[e] = DamageModule::damage(fighter.module_accessor, 0);
+    // （忍術ゲッコウガの「前の %」は、ダメージ 2倍の処理の中で覚える）
 }
 
 // ---------------------------------------------------------------
@@ -1135,7 +1214,7 @@ unsafe fn start_heal(fighter: &mut L2CFighterCommon, e: usize) {
     if heal > 0.0 {
         DamageModule::add_damage(boma, -heal, 0);
     }
-    PREV_DAMAGE[e] = DamageModule::damage(boma, 0);
+    PREV_DAMAGE[e] = d - heal;
     // 回復の音（名前の候補をいくつか鳴らす。ゲームにない名前は、鳴らないだけ）
     for name in HEAL_SOUNDS.iter() {
         macros::PLAY_SE(fighter, Hash40::new(name));
@@ -1200,6 +1279,8 @@ static mut SH_DONE: [bool; MAX_SH] = [false; MAX_SH]; // もう効果を出し�
 static mut SH_HITS: [i32; MAX_SH] = [0; MAX_SH]; // 連続ヒットの残り回数
 static mut SH_HIT_T: [i32; MAX_SH] = [0; MAX_SH];
 static mut SH_TARGET: [i32; MAX_SH] = [-1; MAX_SH]; // 連続ヒット中の敵
+static mut SH_CHARGE: [f32; MAX_SH] = [0.0; MAX_SH];
+static mut SH_SPAWNED: [bool; MAX_SH] = [false; MAX_SH]; // こちらで出した手裏剣か（B で投げたものは false）
 
 // 投げのあとに、時間をずらして手裏剣を出す
 static mut BTHROW_LEFT: [i32; 8] = [0; 8];
@@ -1285,6 +1366,7 @@ unsafe fn register(s: usize, e: usize, id: u32, x: f32, y: f32, vx: f32, vy: f32
     SH_HITS[s] = 0;
     SH_HIT_T[s] = 0;
     SH_TARGET[s] = -1;
+    SH_SPAWNED[s] = control;
 }
 
 /// 本物の手裏剣を1枚出して、飛ばす
@@ -1341,8 +1423,12 @@ unsafe fn spawn_shuriken(
         return false;
     }
     WorkModule::set_float(wb, charge, *WEAPON_GEKKOUGA_SHURIKEN_INSTANCE_WORK_ID_FLOAT_CHARGE_RATE);
+    // 手から離して「投げた」ことにする（B で投げるときと同じ合図）
+    WorkModule::on_flag(wb, *WEAPON_GEKKOUGA_SHURIKEN_INSTANCE_WORK_ID_FLAG_SHOT);
+    ArticleModule::shoot(boma, art, app::ArticleOperationTarget(*ARTICLE_OPE_TARGET_LAST), false);
     StatusModule::change_status_force(wb, *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_SHOT, false);
     register(s, e, id, x, y, vx, vy, scale, life, mode, fx, true);
+    SH_CHARGE[s] = charge;
     place_shuriken(s, wb);
     true
 }
@@ -1397,10 +1483,21 @@ unsafe fn give_poison(e: usize, v: usize) {
 
 /// 忍術の B を出した瞬間: 今ある手裏剣は無視して、これから出る手裏剣を見張る
 unsafe fn start_b_watch(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    // 無視するのは、もう飛んでいる（前に投げた）手裏剣だけ。手に持ち始めた手裏剣は無視しない
     let (ids, n) = shuriken_ids(boma);
     B_IGNORE[e] = [0; 16];
-    for k in 0..n.min(16) {
-        B_IGNORE[e][k] = ids[k];
+    let mut m = 0;
+    for k in 0..n {
+        if m >= 16 {
+            break;
+        }
+        if let Some(wb) = shuriken_alive(ids[k]) {
+            let st = StatusModule::status_kind(wb);
+            if st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_SHOT || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_SHOT {
+                B_IGNORE[e][m] = ids[k];
+                m += 1;
+            }
+        }
     }
     B_WATCH[e] = 240;
 }
@@ -1452,6 +1549,18 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
         }
         let alive = shuriken_alive(SH_ID[s]);
         SH_T[s] += 1;
+
+        // こちらで出した手裏剣が、まだ「手に持って溜めている」状態なら、飛んでいる状態にし直す
+        if SH_SPAWNED[s] && !SH_VIRTUAL[s] {
+            if let Some(wb) = alive {
+                let wst = StatusModule::status_kind(wb);
+                if wst != *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_SHOT && wst != *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_SHOT {
+                    WorkModule::set_float(wb, SH_CHARGE[s], *WEAPON_GEKKOUGA_SHURIKEN_INSTANCE_WORK_ID_FLOAT_CHARGE_RATE);
+                    WorkModule::on_flag(wb, *WEAPON_GEKKOUGA_SHURIKEN_INSTANCE_WORK_ID_FLAG_SHOT);
+                    StatusModule::change_status_force(wb, *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_SHOT, false);
+                }
+            }
+        }
 
         // ゲームまかせの手裏剣は、今の位置を読む
         if let Some(wb) = alive {
