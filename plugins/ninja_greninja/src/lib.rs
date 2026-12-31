@@ -44,6 +44,9 @@
 //     空中ジャンプ: 4回まで（回数ごとに弱くなる）
 //     ジャストシールド: 弱い手裏剣を投げ返す（シールドを出してすぐに受けた攻撃も、成功扱い）
 //     壁張りつき中に A: 前・斜め上・斜め下へ手裏剣
+//     弱3段目 : 大きい手裏剣2枚が、出た場所を中心に逆向きに回りながら広がる（地面も突き抜ける）
+//     その場の空中回避: 縛りの術（一番近い敵と光の鎖でつながり、5秒間ゆっくり引き寄せる）
+//     下スマ  : 下スマ本来の攻撃をなくして、氷の爆発だけにした（確実に凍らせる）
 //   空上・空後・空N・横B・空前・壁の手裏剣は、当たったときだけ忍術を使う（外れたら1秒、忍術の技が出せない）
 //   忍術を使った（なくなった）瞬間、0.5秒ほど体が青く光る
 //   忍術がたまった瞬間、0.5秒ほど体が青く光る
@@ -233,6 +236,16 @@ const DTILT_FALL_MUL: f32 = 0.5;
 /// みがわり人形: 回って見せるために、左右反転も使うか（体の骨を回す方法が効かなかったら true にする）
 const DOLL_USE_FLIP: bool = false;
 
+/// 弱3段目: 螺旋の大手裏剣（広がり切るまでの時間・最大の半径・回る速さ・ダメージ）
+const SPIRAL_FRAMES: i32 = 120;
+const SPIRAL_RADIUS: f32 = 70.0;
+const SPIRAL_SPEED: f32 = 9.0; // 度/フレーム
+const SPIRAL_DAMAGE: f32 = 2.0;
+/// 縛りの術（その場の空中回避）: 続く時間・ゆっくり引き寄せる強さ・離れられる距離
+const CHAIN_FRAMES: i32 = 300;
+const CHAIN_PULL: f32 = 0.5;
+const CHAIN_MAX_DIST: f32 = 60.0;
+
 /// 下B: 回復する量
 const HEAL_TOTAL: f32 = 25.0;
 /// 回復の音の名前の候補
@@ -309,6 +322,10 @@ const M_FTHROW: i32 = 20;
 const M_UTAUNT: i32 = 21;
 const M_STAUNT: i32 = 22;
 const M_SPOTDODGE: i32 = 23;
+const M_JAB3: i32 = 25;
+const M_CHAIN: i32 = 26;
+static mut CHAIN_T: [i32; 8] = [0; 8];
+static mut CHAIN_TGT: [i32; 8] = [-1; 8];
 const M_WALL: i32 = 24; // 壁張りつき中の手裏剣（忍術の技の状態はない。当たったら忍術を使う判定だけに使う）
 static mut PEND_T: [i32; 8] = [0; 8]; // 当たったら忍術を使う技: 当たるのを待つ残りフレーム
 static mut PEND_KIND: [i32; 8] = [0; 8];
@@ -704,6 +721,14 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_UAIR
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_100 {
         M_JAB
+    } else if st == *FIGHTER_STATUS_KIND_ATTACK && m == hash40("attack_13") {
+        M_JAB3
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR
+        && ControlModule::get_stick_x(boma).abs() < 0.2
+        && ControlModule::get_stick_y(boma).abs() < 0.2
+    {
+        // スティックを倒さない空中回避
+        M_CHAIN
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 {
         M_UTILT
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_LW3 {
@@ -1041,6 +1066,13 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
         FIRE_DIR[e] = PostureModule::lr(boma);
     } else if kind == M_SPOTDODGE {
         spawn_doll(boma, e);
+    } else if kind == M_CHAIN {
+        let i = nearest_enemy(boma, e, PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 8.0, 1000.0);
+        if i >= 0 {
+            CHAIN_TGT[e] = i;
+            CHAIN_T[e] = CHAIN_FRAMES;
+            effect_on_body(boma, "sys_smash_flash", 1.0);
+        }
     } else if kind == M_UTHROW {
         UTHROW_T[e] = 16;
         UTHROW_TGT[e] = grabbed_enemy(boma, e);
@@ -1172,6 +1204,22 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                 }
             }
         }
+        M_JAB3 => {
+            // 目の前に大きい手裏剣を2枚重ねて出し、出た場所を中心に、逆向きに回りながら広がる
+            if MOVE_T[e] == 4 {
+                let lr = PostureModule::lr(boma);
+                let cx = PostureModule::pos_x(boma) + lr * 14.0;
+                let cy = PostureModule::pos_y(boma) + 8.0;
+                for dir in [1.0f32, -1.0].iter() {
+                    if let Some(s) = spawn_shuriken(fighter, e, cx, cy, 0.0, 0.0, 1.0, 1.6, SPIRAL_FRAMES, SH_SPIRAL, FX_NONE) {
+                        SH_PIN[s] = (cx, cy);
+                        SH_ANG[s] = if lr > 0.0 { 0.0 } else { 180.0 };
+                        SH_SPIN_DIR[s] = *dir;
+                    }
+                }
+                effect_at(boma, "sys_smash_flash", cx, cy, 0.8, Some((0.6, 0.8, 1.0)));
+            }
+        }
         M_FTILT => {
             // 最大溜めの手裏剣が、行って戻ってくる
             if MOVE_T[e] == 6 {
@@ -1249,6 +1297,10 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
             }
         }
         M_DSMASH => {
+            // 下スマ本来の攻撃は消す（先に吹っ飛んで凍らなくならないように）。氷の爆発（6・7番）だけ残す
+            for id in 0..6 {
+                AttackModule::clear(boma, id, false);
+            }
             // 溜めを離してから 15フレーム目に、氷の爆発
             if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 {
                 DSM_T[e] += 1;
@@ -1494,6 +1546,7 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         PEND_T[e] = 0;
         NINJ_CD[e] = 0;
         AIR_JUMPS[e] = 0;
+        CHAIN_T[e] = 0;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
@@ -1877,6 +1930,43 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
         // 当たったら忍術を使う
         PEND_T[e] = 60;
         PEND_KIND[e] = M_WALL;
+    }
+
+    // 縛りの術: 光の鎖でつないだ敵を、ゆっくり引き寄せる。離れすぎると強く引き戻す
+    if CHAIN_T[e] > 0 {
+        CHAIN_T[e] -= 1;
+        match fighter_at(CHAIN_TGT[e]) {
+            Some(t) => {
+                let gx = PostureModule::pos_x(boma);
+                let gy = PostureModule::pos_y(boma) + 8.0;
+                let tx = PostureModule::pos_x(t);
+                let ty = PostureModule::pos_y(t) + 8.0;
+                let dx = gx - tx;
+                let dy = gy - ty;
+                let d = (dx * dx + dy * dy).sqrt().max(0.01);
+                if d > 12.0 {
+                    let mut p = CHAIN_PULL;
+                    if d > CHAIN_MAX_DIST {
+                        p += (d - CHAIN_MAX_DIST) * 0.3;
+                    }
+                    let p = p.min(d - 12.0);
+                    PostureModule::add_pos(t, &Vector3f { x: dx / d * p, y: dy / d * p, z: 0.0 });
+                }
+                // 鎖の見た目: ゲッコウガと敵の間に、光の点を並べる
+                if CHAIN_T[e] % 3 == 0 {
+                    for k in 1..6 {
+                        let f = k as f32 / 6.0;
+                        effect_at(boma, "sys_smash_flash", tx + dx * f, ty + dy * f, 0.15, Some((0.7, 0.5, 1.0)));
+                    }
+                }
+                if CHAIN_T[e] == 0 {
+                    effect_at(boma, "sys_smash_flash", tx, ty, 0.6, Some((0.7, 0.5, 1.0)));
+                }
+            }
+            None => {
+                CHAIN_T[e] = 0;
+            }
+        }
     }
 
     // 下強の板: しばらくしたら片付ける
@@ -2482,6 +2572,7 @@ const SH_HOVER: i32 = 1; //    少し上がってから、敵を狙って飛ぶ
 const SH_HOMING: i32 = 2; //   敵を追いかける
 const SH_LINGER: i32 = 3; //   少し飛んで止まり、残って敵を吸い込む
 const SH_BOOMER: i32 = 4; //   行って戻ってくる（戻るとき敵を引き寄せる）
+const SH_SPIRAL: i32 = 5; //   出た場所を中心に、回りながら広がる
 
 // 手裏剣の効果
 const FX_NONE: i32 = 0;
@@ -2535,6 +2626,8 @@ static mut SH_POWER: [f32; MAX_SH] = [1.0; MAX_SH]; // 手裏剣のダメージ�
 static mut SH_PIN: [(f32, f32); MAX_SH] = [(0.0, 0.0); MAX_SH]; // 上投げ: 敵と一緒に上がっていく位置
 static mut SH_DRAG: [u8; MAX_SH] = [0; MAX_SH]; // ブーメラン: 引き寄せている敵（ビットごと）
 static mut SH_LR: [f32; MAX_SH] = [1.0; MAX_SH];
+static mut SH_ANG: [f32; MAX_SH] = [0.0; MAX_SH]; // 螺旋: 今の角度（度）
+static mut SH_SPIN_DIR: [f32; MAX_SH] = [1.0; MAX_SH]; // 螺旋: 回る向き（1 = 反時計回り、-1 = 時計回り）
 static mut SH_SPAWNED: [bool; MAX_SH] = [false; MAX_SH]; // こちらで出した手裏剣か（B で投げたものは false）
 
 // 投げのあとに、時間をずらして手裏剣を出す
@@ -2919,7 +3012,7 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
 
         // 本物の手裏剣が消えた
         if alive.is_none() && !SH_VIRTUAL[s] {
-            if SH_MODE[s] == SH_LINGER || SH_MODE[s] == SH_BOOMER || (SH_FX[s] == FX_LAUNCH && !SH_DONE[s]) {
+            if SH_MODE[s] == SH_LINGER || SH_MODE[s] == SH_BOOMER || SH_MODE[s] == SH_SPIRAL || (SH_FX[s] == FX_LAUNCH && !SH_DONE[s]) {
                 // 残る手裏剣・打ち上げの手裏剣は、光だけで効果を続ける
                 SH_VIRTUAL[s] = true;
                 if SH_FX[s] == FX_LAUNCH {
@@ -2990,6 +3083,22 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                     }
                     SH_X[s] += SH_VX[s];
                     SH_Y[s] += SH_VY[s];
+                }
+            }
+            SH_SPIRAL => {
+                // 出た場所を中心に、回りながら、だんだん遠くへ
+                SH_ANG[s] += SH_SPIN_DIR[s] * SPIRAL_SPEED;
+                let r = SPIRAL_RADIUS * (SH_T[s] as f32 / SPIRAL_FRAMES as f32).min(1.0);
+                let a = SH_ANG[s].to_radians();
+                let (cx, cy) = SH_PIN[s];
+                let nx = cx + r * a.cos();
+                let ny = cy + r * a.sin();
+                SH_VX[s] = nx - SH_X[s];
+                SH_VY[s] = ny - SH_Y[s];
+                SH_X[s] = nx;
+                SH_Y[s] = ny;
+                if SH_T[s] % 6 == 0 {
+                    remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, 12.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
                 }
             }
             SH_BOOMER => {
