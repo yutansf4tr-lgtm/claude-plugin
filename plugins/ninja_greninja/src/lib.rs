@@ -85,7 +85,7 @@ const DASH_SPEED_MUL: f32 = 4.0;
 const DASH_BOMB_EVERY: i32 = 4;
 const DASH_BOMB_DELAY: i32 = 60; // 通ってから約1秒で爆発（見てから避けられる）
 const DASH_BOMB_DAMAGE: f32 = 12.0;
-const DASH_BOMB_SIZE: f32 = 13.0;
+const DASH_BOMB_SIZE: f32 = 17.0;
 const DASH_BOMB_HITLAG: f32 = 1.2; // ヒットストップの長さ（倍率）
 
 /// 前空中: 斬撃までの時間・ダメージ・大きさ・シールドへのダメージ（大きいほど割れやすい）
@@ -165,7 +165,7 @@ const CHARGE_TINT_FRAMES: i32 = 30;
 /// DA の爆発を置く間隔（距離）
 const DASH_BOMB_SPACING: f32 = 28.0; // 半分の数に
 /// DA の爆発: 置いた順に、この間隔で1つずつ爆発する（0.5秒）
-const DASH_BOMB_CHAIN: i32 = 30;
+const DASH_BOMB_CHAIN: i32 = 12; // 0.2秒
 /// 下強: 打ち上げた敵の動きの遅さ（2 = 0.5倍速）
 const DTILT_SLOW: u8 = 2;
 /// 弱の手裏剣のダメージの倍率（最小溜め 3% → 約 1%）
@@ -246,11 +246,13 @@ const DOLL_USE_FLIP: bool = false;
 /// 弱3段目: 螺旋の大手裏剣（広がり切るまでの時間・最大の半径・回る速さ・ダメージ）
 const SPIRAL_FRAMES: i32 = 180;
 const SPIRAL_RADIUS: f32 = 140.0;
-const SPIRAL_SPEED: f32 = 9.0; // 度/フレーム
+const SPIRAL_SPEED: f32 = 9.0; // 中心近くでの回る速さの上限（度/フレーム）
+const SPIRAL_LINEAR_SPEED: f32 = 4.0; // 外側でも、この速さ以上では動かない（外側の敵にも当たるように）
 const SPIRAL_DAMAGE: f32 = 1.5;
 /// 縛りの術（その場の空中回避）: 続く時間・ゆっくり引き寄せる強さ・離れられる距離
 const CHAIN_FRAMES: i32 = 420; // 7秒
-const CHAIN_PULL: f32 = 0.3; // 遠いときの引き寄せる強さ
+const CHAIN_PULL: f32 = 0.4; // ふだんの引き寄せる強さ
+const CHAIN_FAR_MUL: f32 = 0.2; // 離れすぎたときの、引き戻す強さ（離れた距離 × この値）
 const CHAIN_PULL_NEAR: f32 = 1.0; // 近いときの強さ（距離4で最大）
 const CHAIN_NEAR_FROM: f32 = 80.0; // この距離から近づくほど強くなる
 const CHAIN_MAX_DIST: f32 = 60.0;
@@ -336,7 +338,7 @@ const M_CHAIN: i32 = 26;
 static mut CHAIN_T: [i32; 8] = [0; 8];
 static mut CHAIN_TGT: [i32; 8] = [-1; 8];
 const M_WALL: i32 = 24;
-static mut TICK: [i32; 8] = [0; 8];
+static mut STOCK_SHOW: [i32; 8] = [0; 8]; // ストックの数を見せる残りフレーム
 const STOCK_LIGHT_HEIGHT: f32 = 24.0; // ストックの光を出す高さ // 壁張りつき中の手裏剣（忍術の技の状態はない。当たったら忍術を使う判定だけに使う）
 static mut PEND_T: [i32; 8] = [0; 8]; // 当たったら忍術を使う技: 当たるのを待つ残りフレーム
 static mut PEND_KIND: [i32; 8] = [0; 8];
@@ -846,6 +848,7 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
             if NINJUTSU_T[e] < MAX_STOCK {
                 NINJUTSU_T[e] += 1;
             }
+            STOCK_SHOW[e] = 17; // 2回キラッと光る
             effect_on_body(boma, "sys_hit_elec", 1.5);
             effect_on_body(boma, "sys_smash_flash", 1.5);
         }
@@ -1374,8 +1377,8 @@ unsafe fn update_bombs(fighter: &mut L2CFighterCommon, e: usize) {
             effect_at(boma, "sys_smash_flash", x, y, 0.3, Some((0.4, 0.9, 1.0)));
         }
         if BOMB_T[e][s] == 0 {
-            effect_at(boma, "sys_bomb_a", x, y, 0.9, Some((0.4, 0.9, 1.0)));
-            effect_at(boma, "sys_hit_aqua", x, y, 1.0, None);
+            effect_at(boma, "sys_bomb_a", x, y, 1.3, Some((0.4, 0.9, 1.0)));
+            effect_at(boma, "sys_hit_aqua", x, y, 1.5, None);
             remote_attack_hitlag(
                 fighter,
                 e,
@@ -1895,15 +1898,15 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
     PREV_ST[e] = st;
     let ready = NINJUTSU_T[e] > 0 && PEND_T[e] == 0 && NINJ_CD[e] == 0;
 
-    // ストックの数を、頭の左上・真上・右上の小さな光で見せる
-    if NINJUTSU_T[e] > 0 && DOLL_AGE[e] >= 0 && (StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_DEAD) {
-        TICK[e] += 1;
-        if TICK[e] % 6 == 0 {
+    // ためた瞬間だけ、ストックの数を、頭の左上・真上・右上の光でキラッと見せる
+    if STOCK_SHOW[e] > 0 {
+        STOCK_SHOW[e] -= 1;
+        if STOCK_SHOW[e] % 8 == 0 {
             let x = PostureModule::pos_x(boma);
             let y = PostureModule::pos_y(boma) + STOCK_LIGHT_HEIGHT;
             let offs: [(f32, f32); 3] = [(-6.0, -1.5), (0.0, 1.5), (6.0, -1.5)];
             for k in 0..(NINJUTSU_T[e].min(MAX_STOCK) as usize) {
-                effect_at(boma, "sys_smash_flash", x + offs[k].0, y + offs[k].1, 0.15, Some((0.3, 0.7, 1.0)));
+                effect_at(boma, "sys_smash_flash", x + offs[k].0, y + offs[k].1, 0.3, Some((0.3, 0.7, 1.0)));
             }
         }
     }
@@ -2000,11 +2003,14 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
                 let dx = gx - tx;
                 let dy = gy - ty;
                 let d = (dx * dx + dy * dy).sqrt().max(0.01);
-                let _ = CHAIN_MAX_DIST;
-                if d > 4.0 {
-                    // 近いほど少しずつ強くなる（距離4で最大）。遠くても強くはならない
-                    let k = ((CHAIN_NEAR_FROM - d) / (CHAIN_NEAR_FROM - 4.0)).clamp(0.0, 1.0);
-                    let p = (CHAIN_PULL + (CHAIN_PULL_NEAR - CHAIN_PULL) * k).min(d - 4.0);
+                let _ = (CHAIN_PULL_NEAR, CHAIN_NEAR_FROM);
+                if d > 12.0 {
+                    // ゆっくり引き寄せる。離れすぎた分だけ強く引き戻す（最初の形を少し弱くしたもの）
+                    let mut p = CHAIN_PULL;
+                    if d > CHAIN_MAX_DIST {
+                        p += (d - CHAIN_MAX_DIST) * CHAIN_FAR_MUL;
+                    }
+                    let p = p.min(d - 12.0);
                     let grounded = StatusModule::situation_kind(t) == *SITUATION_KIND_GROUND;
                     // 地上にいる敵は横だけ引っぱる（宙に浮かないように）
                     let py = if grounded { 0.0 } else { dy / d * p };
@@ -3159,8 +3165,10 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
             }
             SH_SPIRAL => {
                 // 出た場所を中心に、回りながら、だんだん遠くへ
-                SH_ANG[s] += SH_SPIN_DIR[s] * SPIRAL_SPEED;
                 let r = SPIRAL_RADIUS * (SH_T[s] as f32 / SPIRAL_FRAMES as f32).min(1.0);
+                // 外側ほど角度の進みをゆっくりにして、手裏剣の動く速さを一定にする
+                let step = if r > 1.0 { (SPIRAL_LINEAR_SPEED / r).to_degrees().min(SPIRAL_SPEED) } else { SPIRAL_SPEED };
+                SH_ANG[s] += SH_SPIN_DIR[s] * step;
                 let a = SH_ANG[s].to_radians();
                 let (cx, cy) = SH_PIN[s];
                 let nx = cx + r * a.cos();
@@ -3170,7 +3178,7 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                 SH_X[s] = nx;
                 SH_Y[s] = ny;
                 if SH_T[s] % 3 == 0 {
-                    remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, 12.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
+                    remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, 14.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
                 }
             }
             SH_BOOMER => {
