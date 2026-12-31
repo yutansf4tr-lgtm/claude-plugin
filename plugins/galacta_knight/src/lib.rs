@@ -9,7 +9,6 @@
 //!   横スマ: 3本（真横・少し上・もう少し上）
 //!   下強  : 1本（向いている方から15度下）
 //!   下スマ: 4本（前に2本・後ろに2本。横スマの下2本を両側に）
-//!   上スマ: 3本（真上 → 向いている方へ少し前 → その逆）
 //!   空N   : 2本（一番近い敵へ1本、そこから15度下へ傾けた1本）
 //!   空前  : 3本（80度・100度・120度）
 //!   空後  : 2本（280度・260度）
@@ -20,7 +19,7 @@
 //!   シールドを張る・解除する速さ: 3倍 / 回避の後隙を少し短く
 //!   空上: 4本。しばらくして止まり、近くの敵を狙って飛ぶ（自分より上に敵がいると出ない）
 //!   弱連打の締め: 三日月の斬撃を飛ばす
-//!   上強: 光の柱。パターン1（3本）とパターン2（4本）を交互に。合図から1秒後に、電気属性で1発ふっとばす
+//!   上スマ: 光の柱。パターン1（3本）とパターン2（4本）を交互に。合図から1秒後に、電気属性で1発ふっとばす
 //!   下B（ディメンジョンマント）: 動き全体が2倍速
 //!   空中で横に動く速さ: 1.3倍
 //!   空N・空前・空下・空上の間: 落ちない（空中で止まる）
@@ -112,7 +111,7 @@ const CRESCENT_CANDIDATES: [(&str, f32, f32, i32, f32); 6] = [
 const CRESCENT_COMPARE_MODE: bool = false;
 const CRESCENT_PICK: usize = 0;
 
-/// 上強: 光の柱（ビーム）
+/// 上スマ: 光の柱（ビーム）
 /// パターン1: 真上・右・左の3本（間隔 BEAM_GAP） / パターン2: メタナイトを中心に4本（間隔 BEAM_GAP）
 /// 使うたびにパターンが切り替わる。合図（細い光）が出てから BEAM_WARN フレーム後にビームになる
 const BEAM_GAP: f32 = 80.0;
@@ -120,7 +119,7 @@ const BEAM_WARN: i32 = 60;
 const BEAM_GROW: i32 = 4; // 横にふくらむまで
 const BEAM_SHOW: i32 = 18; // 太いまま見えている時間
 const BEAM_SHRINK: i32 = 8; // 細くなって消えるまで
-const BEAM_COOLDOWN: i32 = 90; // 1回使ったら1.5秒はビームが出ない（上強そのものは出せる）
+const BEAM_COOLDOWN: i32 = 90; // 1回使ったら1.5秒はビームが出ない（上スマそのものは出せる）
 /// 柱の下の端・上の端（メタナイトの足元からの高さ）
 const BEAM_BOTTOM: f32 = -15.0;
 const BEAM_TOP: f32 = 110.0;
@@ -180,7 +179,7 @@ static mut CAND_NOW: [usize; 8] = [0; 8];
 static mut SW_HOME: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // 0 = ふつう, 1 = あとで止まって狙う, 2 = 狙って飛んでいる
 static mut SW_EXTRA: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // のびた寿命
 
-// 上強の光の柱
+// 上スマの光の柱
 const MAX_BEAMS: usize = 4;
 static mut BM_ON: [[bool; MAX_BEAMS]; 8] = [[false; MAX_BEAMS]; 8];
 static mut BM_X: [[f32; MAX_BEAMS]; 8] = [[0.0; MAX_BEAMS]; 8];
@@ -580,7 +579,7 @@ unsafe fn kill_beams(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     }
 }
 
-/// 上強: 光の柱を出す
+/// 上スマ: 光の柱を出す
 unsafe fn start_beams(boma: *mut app::BattleObjectModuleAccessor, e: usize, x: f32, y: f32) {
     kill_beams(boma, e);
     let offs: &[f32] = if BM_PATTERN[e] == 0 {
@@ -817,12 +816,7 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(80.0, lr), 2);
         queue_sword(e, x - lr * 16.0, y + 4.0, world_angle(80.0, -lr), 3);
     }
-    // 上スマ: 3本（真上 → 向いている方へ少し前 → その逆）
-    if st == *FIGHTER_STATUS_KIND_ATTACK_HI4 && started {
-        queue_sword(e, x, y + 20.0, world_angle(0.0, lr), 0);
-        queue_sword(e, x, y + 20.0, world_angle(15.0, lr), 1);
-        queue_sword(e, x, y + 20.0, world_angle(-15.0, lr), 2);
-    }
+
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && (started || new_motion) {
         let cy = y + 8.0;
         if m == hash40("attack_air_n") {
@@ -971,8 +965,8 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     update_swords(fighter, e);
     update_crescent(fighter, e);
 
-    // 上強: 光の柱（ビームが休み中でなければ）
-    if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 && started && BM_COOL[e] <= 0 {
+    // 上スマ: 光の柱（ビームが休み中でなければ）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_HI4 && started && BM_COOL[e] <= 0 {
         start_beams(boma, e, x, y);
     }
     update_beams(fighter, e);
