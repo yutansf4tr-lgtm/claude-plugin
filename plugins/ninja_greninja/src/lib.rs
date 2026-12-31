@@ -6,18 +6,21 @@
 //
 //   いつも: 敵から受けるダメージが 2倍。
 //
-//   忍術: 下アピールを 30フレーム、妨害されずに続けるとチャージ（電撃と光のエフェクト）。
-//     チャージ中に、もう一度下アピールを 30フレーム続けると、残り時間が 30秒に戻る。
+//   忍術: 下アピールを 60フレーム、妨害されずに続けるとチャージ（電撃と光のエフェクト）。
+//     チャージ中に、もう一度下アピールを 60フレーム続けると、残り時間が 30秒に戻る。
 //     忍術の技を1回使うか、30秒たつと解除。解除中は、全部の技が普通。
 //
 //   忍術の技（その1で作ったもの）:
 //     横強    : 当てた敵が電撃に包まれ、40フレームに1回、電気のダメージと少しのしびれ（しばらく続く）
-//     DA      : 2倍の速さで突っ込み、通った跡が次々に爆発する
+//     DA      : 4倍の速さで敵を貫いて突っ込み、通った跡が次々に爆発する
 //     前空中  : 当てた敵に呪いをかけ、10秒後に、敵の位置で強烈な斬撃（シールドは必ず割れる。回避でかわせる）
-//     横スマ  : 近くに敵がいると、出始めに敵の目の前へ瞬間移動（シールドや回避ではかわせる）
+//     横スマ  : 近くに敵がいると、放つ瞬間に敵の目の前へ瞬間移動（シールドや回避ではかわせる）
 //     下スマ  : 自分を中心に、白い氷の爆発（凍らせる）
 //     上B     : 14秒間、姿が見えなくなる
 //     下投げ  : 当てた敵に呪いをかけ、20フレームごとに、向きを反対にして混乱させる
+//     横B     : 当たると、同じ攻撃が何回も繰り返される（最後の1回で吹っ飛ばす）
+//     空中後ろ: 当たると、数フレームごとに止まりながら連撃
+//     つかみ  : 範囲がとても広い（つかんでも忍術は使わない）
 
 use smash::app::{self, lua_bind::*, sv_battle_object, utility};
 use smash::hash40;
@@ -33,11 +36,10 @@ const NINJA_COLOR: i32 = 3;
 /// 敵から受けるダメージの倍率
 const DAMAGE_TAKEN_MUL: f32 = 2.0;
 /// 忍術のチャージに必要な、下アピールのフレーム数
-const CHARGE_FRAMES: f32 = 30.0;
+const CHARGE_FRAMES: f32 = 60.0;
 /// 忍術が続く時間（フレーム。1800 = 30秒）
 const NINJUTSU_FRAMES: i32 = 1800;
 /// チャージ中に、電撃のエフェクトを出す間隔（フレーム）
-const CHARGED_SPARK_EVERY: i32 = 30;
 
 /// 横強: 電撃のダメージの間隔・回数・ダメージ
 const SHOCK_INTERVAL: i32 = 40;
@@ -45,7 +47,7 @@ const SHOCK_COUNT: i32 = 8;
 const SHOCK_DAMAGE: f32 = 2.0;
 
 /// DA: 速さの倍率、爆発を残す間隔、爆発までの時間、爆発のダメージ・大きさ
-const DASH_SPEED_MUL: f32 = 2.0;
+const DASH_SPEED_MUL: f32 = 4.0;
 const DASH_BOMB_EVERY: i32 = 4;
 const DASH_BOMB_DELAY: i32 = 10;
 const DASH_BOMB_DAMAGE: f32 = 4.0;
@@ -56,13 +58,31 @@ const CURSE_SLASH_DELAY: i32 = 600;
 const CURSE_SLASH_DAMAGE: f32 = 22.0;
 const CURSE_SLASH_SIZE: f32 = 14.0;
 const CURSE_SLASH_SHIELD: i32 = 200;
+/// 斬撃の何フレーム前に、ピカッと光るか
+const CURSE_FLASH_BEFORE: i32 = 15;
 
 /// 横スマ: 瞬間移動する敵を探す距離、敵の手前のどこに出るか
-const FSMASH_FIND_RANGE: f32 = 80.0;
+const FSMASH_FIND_RANGE: f32 = 160.0;
+/// 瞬間移動したあと、向きを固定しておくフレーム
+const FSMASH_LR_LOCK: i32 = 6;
 const FSMASH_OFFSET: f32 = 14.0;
 
+/// 横B: 当たると、同じ攻撃が何回も繰り返される
+const SIDEB_REPEAT_COUNT: i32 = 8;
+const SIDEB_REPEAT_EVERY: i32 = 6;
+const SIDEB_REPEAT_DAMAGE: f32 = 3.0;
+
+/// 空中後ろ: 当たると、数フレームごとに止まりながら連撃
+const BAIR_REPEAT_COUNT: i32 = 10;
+const BAIR_REPEAT_EVERY: i32 = 4;
+const BAIR_REPEAT_DAMAGE: f32 = 1.5;
+
+/// つかみ: 忍術中は範囲がとても広い（忍術は使わない）
+const GRAB_SIZE: f32 = 9.0;
+const GRAB_REACH: f32 = 45.0;
+
 /// 下スマ: 氷の爆発の大きさ・ダメージ
-const ICE_BLAST_SIZE: f32 = 26.0;
+const ICE_BLAST_SIZE: f32 = 34.0;
 const ICE_BLAST_DAMAGE: f32 = 15.0;
 
 /// 上B: 姿が見えなくなる時間（フレーム。840 = 14秒）
@@ -91,6 +111,10 @@ static mut MOVE_T: [i32; 8] = [0; 8]; // その技を始めてからのフレー
 static mut INVIS_T: [i32; 8] = [0; 8]; // 姿が見えない残りフレーム
 static mut DASH_PREV_X: [f32; 8] = [0.0; 8];
 static mut DASH_ADDED: [f32; 8] = [0.0; 8];
+static mut JOSTLE_OFF: [bool; 8] = [false; 8]; // DA 中、敵を押さずにすり抜けているか
+static mut FS_LR: [f32; 8] = [1.0; 8]; // 横スマで向く方向
+static mut FS_LOCK: [i32; 8] = [0; 8]; // 横スマの向きを固定する残りフレーム
+static mut CURSOR_SAVED: [(bool, bool); 8] = [(true, true); 8]; // 透明になる前の、名前表示の状態
 static mut REMOTE_NEXT: [usize; 8] = [0; 8]; // 次に使う、離れた場所の攻撃判定の番号
 static mut REMOTE_CLEAR: [[i32; 2]; 8] = [[0; 2]; 8]; // 離れた場所の攻撃判定を消すまでのフレーム
 
@@ -101,6 +125,8 @@ const M_FAIR: i32 = 3;
 const M_FSMASH: i32 = 4;
 const M_DSMASH: i32 = 5;
 const M_DTHROW: i32 = 6;
+const M_SIDEB: i32 = 7;
+const M_BAIR: i32 = 8;
 
 // すべてのキャラクター（プレイヤー番号ごと）
 static mut PREV_DAMAGE: [f32; 8] = [0.0; 8]; // 前のフレームの %
@@ -116,6 +142,10 @@ static mut CURSE_BY: [usize; 8] = [0; 8];
 static mut CONFUSE_LEFT: [i32; 8] = [0; 8]; // 下投げの呪い: 残り回数
 static mut CONFUSE_T: [i32; 8] = [0; 8];
 static mut CONFUSE_BY: [usize; 8] = [0; 8];
+static mut REPEAT_LEFT: [i32; 8] = [0; 8]; // 横B・空中後ろの連続ヒット: 残り回数
+static mut REPEAT_T: [i32; 8] = [0; 8];
+static mut REPEAT_BY: [usize; 8] = [0; 8];
+static mut REPEAT_KIND: [i32; 8] = [0; 8]; // M_SIDEB か M_BAIR
 
 // DA の爆発（ゲッコウガごとに、いくつか同時に）
 const MAX_BOMBS: usize = 16;
@@ -193,6 +223,25 @@ unsafe fn remote_attack(
     attr: &str,
     sound: i32,
 ) {
+    remote_attack_hitlag(fighter, e, x, y, damage, angle, kbg, bkb, size, shield_damage, attr, sound, 0.5);
+}
+
+/// remote_attack と同じ。hitlag = ヒットストップの長さの倍率（大きいほど長く止まる）
+unsafe fn remote_attack_hitlag(
+    fighter: &mut L2CFighterCommon,
+    e: usize,
+    x: f32,
+    y: f32,
+    damage: f32,
+    angle: u64,
+    kbg: i32,
+    bkb: i32,
+    size: f32,
+    shield_damage: i32,
+    attr: &str,
+    sound: i32,
+    hitlag: f32,
+) {
     let boma = fighter.module_accessor;
     let slot = REMOTE_NEXT[e] % REMOTE_ATTACK_IDS.len();
     REMOTE_NEXT[e] += 1;
@@ -218,7 +267,7 @@ unsafe fn remote_attack(
         None,
         None,
         None,
-        0.5,
+        hitlag,
         1.0,
         *ATTACK_SETOFF_KIND_OFF,
         *ATTACK_LR_CHECK_POS,
@@ -306,6 +355,10 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_DSMASH
     } else if st == *FIGHTER_STATUS_KIND_THROW && (m == hash40("throw_lw")) {
         M_DTHROW
+    } else if st == *FIGHTER_STATUS_KIND_SPECIAL_S {
+        M_SIDEB
+    } else if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_b") {
+        M_BAIR
     } else {
         0
     }
@@ -330,11 +383,17 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         if INVIS_T[e] > 0 {
             INVIS_T[e] = 0;
             VisibilityModule::set_whole(boma, true);
+            restore_cursor(boma, e);
         }
+        if JOSTLE_OFF[e] {
+            JOSTLE_OFF[e] = false;
+            JostleModule::set_status(boma, true);
+        }
+        FS_LOCK[e] = 0;
         return;
     }
 
-    // 下アピールを 30フレーム続けると、忍術をチャージ（チャージ中なら、残り時間を戻す）
+    // 下アピールを 60フレーム続けると、忍術をチャージ（チャージ中なら、残り時間を戻す）
     if st == *FIGHTER_STATUS_KIND_APPEAL {
         let m = MotionModule::motion_kind(boma);
         let down = m == hash40("appeal_lw_l") || m == hash40("appeal_lw_r");
@@ -352,12 +411,31 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         CHARGE_DONE[e] = false;
     }
 
-    // 忍術の時間が減っていく。チャージ中は、ときどき電撃が走る
+    // つかみ: 忍術中は、つかみの範囲をとても広くする（忍術は使わない）
+    if NINJUTSU_T[e] > 0
+        && (st == *FIGHTER_STATUS_KIND_CATCH || st == *FIGHTER_STATUS_KIND_CATCH_DASH || st == *FIGHTER_STATUS_KIND_CATCH_TURN)
+        && GrabModule::is_grab(boma, 0)
+    {
+        // ゲッコウガ本人のつかみ判定（0番）が出ている間だけ、大きなつかみ判定で上書きする
+        macros::CATCH(
+            fighter,
+            0,
+            Hash40::new("top"),
+            GRAB_SIZE,
+            0.0,
+            8.0,
+            6.0,
+            Some(0.0),
+            Some(8.0),
+            Some(GRAB_REACH),
+            *FIGHTER_STATUS_KIND_CAPTURE_PULLED,
+            *COLLISION_SITUATION_MASK_GA,
+        );
+    }
+
+    // 忍術の時間が減っていく
     if NINJUTSU_T[e] > 0 {
         NINJUTSU_T[e] -= 1;
-        if NINJUTSU_T[e] % CHARGED_SPARK_EVERY == 0 {
-            effect_on_body(boma, "sys_hit_elec", 0.7);
-        }
         // 忍術で変わる技を出したら、忍術を使う
         let kind = ninjutsu_move(boma, st);
         if kind != 0 {
@@ -374,10 +452,18 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         let same = st == MOVE_STATUS[e]
             || (MOVE_KIND[e] == M_FSMASH
                 && (st == *FIGHTER_STATUS_KIND_ATTACK_S4_START || st == *FIGHTER_STATUS_KIND_ATTACK_S4_HOLD || st == *FIGHTER_STATUS_KIND_ATTACK_S4))
+            || (MOVE_KIND[e] == M_SIDEB
+                && (st == *FIGHTER_STATUS_KIND_SPECIAL_S
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_S_ATTACK
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_S_END))
             || (MOVE_KIND[e] == M_DSMASH
                 && (st == *FIGHTER_STATUS_KIND_ATTACK_LW4_START || st == *FIGHTER_STATUS_KIND_ATTACK_LW4_HOLD || st == *FIGHTER_STATUS_KIND_ATTACK_LW4));
         if !same {
             MOVE_STATUS[e] = -1;
+            if JOSTLE_OFF[e] {
+                JOSTLE_OFF[e] = false;
+                JostleModule::set_status(boma, true);
+            }
         } else {
             MOVE_T[e] += 1;
             during_move(fighter, e, st);
@@ -394,52 +480,89 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
     // DA の爆発（技が終わっても、残った爆発は続く）
     update_bombs(fighter, e);
 
-    // 上B の透明
+    // 上B の透明（名前の表示も消す）
     if INVIS_T[e] > 0 {
         INVIS_T[e] -= 1;
-        VisibilityModule::set_whole(boma, INVIS_T[e] == 0);
+        if INVIS_T[e] == 0 {
+            VisibilityModule::set_whole(boma, true);
+            restore_cursor(boma, e);
+        } else {
+            VisibilityModule::set_whole(boma, false);
+            WorkModule::off_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_NAME_CURSOR);
+            WorkModule::off_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_CURSOR);
+        }
+    }
+
+    // 横スマ: 瞬間移動したあと、しばらく向きを固定（逆を向かないように）
+    if FS_LOCK[e] > 0 {
+        FS_LOCK[e] -= 1;
+        if PostureModule::lr(boma) != FS_LR[e] {
+            PostureModule::set_lr(boma, FS_LR[e]);
+            PostureModule::update_rot_y_lr(boma);
+        }
+    }
+}
+
+/// 名前の表示を、透明になる前の状態に戻す
+unsafe fn restore_cursor(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    let (name, cursor) = CURSOR_SAVED[e];
+    if name {
+        WorkModule::on_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_NAME_CURSOR);
+    }
+    if cursor {
+        WorkModule::on_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_CURSOR);
+    }
+}
+
+/// 横スマ: 近くの敵の目の前へ、瞬間移動して敵の方を向く（いなければ何もしない）
+unsafe fn fsmash_teleport(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma);
+    let mut best: Option<*mut app::BattleObjectModuleAccessor> = None;
+    let mut best_d = FSMASH_FIND_RANGE * FSMASH_FIND_RANGE;
+    for i in 0..fighter_count() {
+        let t = match fighter_at(i) {
+            Some(t) => t,
+            None => continue,
+        };
+        if !is_enemy(boma, e, i, t) {
+            continue;
+        }
+        let dx = PostureModule::pos_x(t) - x;
+        let dy = PostureModule::pos_y(t) - y;
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d {
+            best = Some(t);
+            best_d = d2;
+        }
+    }
+    if let Some(t) = best {
+        let tx = PostureModule::pos_x(t);
+        let ty = PostureModule::pos_y(t);
+        // 今いる側から、敵の手前に出る（side = 敵から見て、どちら側に出るか）
+        let side: f32 = if x <= tx { -1.0 } else { 1.0 };
+        let nx = tx + side * FSMASH_OFFSET;
+        effect_at(boma, "sys_smash_flash", x, y + 8.0, 1.0, Some((0.4, 0.6, 1.0)));
+        PostureModule::set_pos(boma, &Vector3f { x: nx, y: ty, z: 0.0 });
+        // 敵の方を向く: 敵が右にいれば右（+1）、左にいれば左（-1）
+        let lr: f32 = if tx >= nx { 1.0 } else { -1.0 };
+        PostureModule::set_lr(boma, lr);
+        PostureModule::update_rot_y_lr(boma);
+        FS_LR[e] = lr;
+        FS_LOCK[e] = FSMASH_LR_LOCK;
+        effect_at(boma, "sys_smash_flash", nx, ty + 8.0, 1.0, Some((0.4, 0.6, 1.0)));
     }
 }
 
 /// 忍術の技を出した瞬間
 unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
     let boma = fighter.module_accessor;
-    if kind == M_FSMASH {
-        // 近くの敵の目の前へ、瞬間移動
-        let x = PostureModule::pos_x(boma);
-        let y = PostureModule::pos_y(boma);
-        let mut best: Option<*mut app::BattleObjectModuleAccessor> = None;
-        let mut best_d = FSMASH_FIND_RANGE * FSMASH_FIND_RANGE;
-        for i in 0..fighter_count() {
-            let t = match fighter_at(i) {
-                Some(t) => t,
-                None => continue,
-            };
-            if !is_enemy(boma, e, i, t) {
-                continue;
-            }
-            let dx = PostureModule::pos_x(t) - x;
-            let dy = PostureModule::pos_y(t) - y;
-            let d2 = dx * dx + dy * dy;
-            if d2 < best_d {
-                best = Some(t);
-                best_d = d2;
-            }
-        }
-        if let Some(t) = best {
-            let tx = PostureModule::pos_x(t);
-            let ty = PostureModule::pos_y(t);
-            // 今いる側から、敵の手前に出て、敵の方を向く
-            let side = if x <= tx { -1.0 } else { 1.0 };
-            effect_at(boma, "sys_smash_flash", x, y + 8.0, 1.0, Some((0.4, 0.6, 1.0)));
-            PostureModule::set_pos(boma, &Vector3f { x: tx + side * FSMASH_OFFSET, y: ty, z: 0.0 });
-            PostureModule::set_lr(boma, -side);
-            PostureModule::update_rot_y_lr(boma);
-            effect_at(boma, "sys_smash_flash", tx + side * FSMASH_OFFSET, ty + 8.0, 1.0, Some((0.4, 0.6, 1.0)));
-        }
-    } else if kind == M_DASH {
+    if kind == M_DASH {
         DASH_PREV_X[e] = PostureModule::pos_x(boma);
         DASH_ADDED[e] = 0.0;
+        // 敵を押さずに、すり抜ける
+        JostleModule::set_status(boma, false);
+        JOSTLE_OFF[e] = true;
     }
 }
 
@@ -447,7 +570,7 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
 unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
     let boma = fighter.module_accessor;
     match MOVE_KIND[e] {
-        M_FTILT | M_FAIR | M_DTHROW => {
+        M_FTILT | M_FAIR | M_DTHROW | M_SIDEB | M_BAIR => {
             // 当たった敵に、効果をかける
             if MOVE_HIT[e] {
                 return;
@@ -467,6 +590,18 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                     SHOCK_BY[v] = e;
                     effect_on_body(t, "sys_hit_elec", 1.5);
                 }
+                M_SIDEB | M_BAIR => {
+                    REPEAT_KIND[v] = MOVE_KIND[e];
+                    REPEAT_BY[v] = e;
+                    if MOVE_KIND[e] == M_SIDEB {
+                        REPEAT_LEFT[v] = SIDEB_REPEAT_COUNT;
+                        REPEAT_T[v] = SIDEB_REPEAT_EVERY;
+                        effect_on_body(t, "sys_smash_flash", 0.8);
+                    } else {
+                        REPEAT_LEFT[v] = BAIR_REPEAT_COUNT;
+                        REPEAT_T[v] = BAIR_REPEAT_EVERY;
+                    }
+                }
                 M_FAIR => {
                     CURSE_T[v] = CURSE_SLASH_DELAY;
                     CURSE_BY[v] = e;
@@ -481,7 +616,9 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
             }
         }
         M_DASH => {
-            // 2倍の速さ: ゲームが動かした移動量と同じだけ、さらに動かす
+            // 4倍の速さ: ゲームが動かした移動量の 3倍を、位置ごと強制的に動かす（速度は変えない）
+            // 敵を押さないので、そのまま貫いていく
+            JostleModule::set_status(boma, false);
             let x = PostureModule::pos_x(boma);
             let natural = (x - DASH_PREV_X[e]) - DASH_ADDED[e];
             let add = natural * (DASH_SPEED_MUL - 1.0);
@@ -499,6 +636,13 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                     BOMB_T[e][s] = DASH_BOMB_DELAY;
                     effect_at(boma, "sys_smash_flash", BOMB_POS[e][s].0, BOMB_POS[e][s].1, 0.4, Some((1.0, 0.5, 0.2)));
                 }
+            }
+        }
+        M_FSMASH => {
+            // 溜めが終わって、放つ瞬間に瞬間移動
+            if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && !MOVE_HIT[e] {
+                MOVE_HIT[e] = true;
+                fsmash_teleport(boma, e);
             }
         }
         M_DSMASH => {
@@ -559,9 +703,16 @@ unsafe fn update_bombs(fighter: &mut L2CFighterCommon, e: usize) {
 }
 
 /// 上B は、忍術の技の種類とは別に、出した瞬間に透明にする
-unsafe fn check_special_hi(e: usize, st: i32) {
+unsafe fn check_special_hi(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32) {
     if NINJUTSU_T[e] > 0 && st == *FIGHTER_STATUS_KIND_SPECIAL_HI {
         NINJUTSU_T[e] = 0;
+        if INVIS_T[e] == 0 {
+            // 名前表示の今の状態を覚えておく（透明が終わったら戻す）
+            CURSOR_SAVED[e] = (
+                WorkModule::is_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_NAME_CURSOR),
+                WorkModule::is_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_CURSOR),
+            );
+        }
         INVIS_T[e] = INVISIBLE_FRAMES;
     }
 }
@@ -578,6 +729,7 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
                 SHOCK_LEFT[v] = 0;
                 CURSE_T[v] = 0;
                 CONFUSE_LEFT[v] = 0;
+                REPEAT_LEFT[v] = 0;
                 continue;
             }
         };
@@ -597,11 +749,36 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
             }
         }
 
+        // 横B・空中後ろ: 同じ攻撃を何回も繰り返す（最後の1回で吹っ飛ばす）
+        if REPEAT_LEFT[v] > 0 && REPEAT_BY[v] == e {
+            REPEAT_T[v] -= 1;
+            if REPEAT_T[v] <= 0 {
+                REPEAT_LEFT[v] -= 1;
+                let last = REPEAT_LEFT[v] == 0;
+                if REPEAT_KIND[v] == M_SIDEB {
+                    REPEAT_T[v] = SIDEB_REPEAT_EVERY;
+                    effect_at(fighter.module_accessor, "sys_smash_flash", tx, ty, 0.6, Some((0.5, 0.6, 1.0)));
+                    let (kbg, bkb) = if last { (70, 60) } else { (0, 20) };
+                    remote_attack(fighter, e, tx, ty, SIDEB_REPEAT_DAMAGE, 361, kbg, bkb, 10.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
+                } else {
+                    REPEAT_T[v] = BAIR_REPEAT_EVERY;
+                    effect_at(fighter.module_accessor, "sys_smash_flash", tx, ty, 0.4, Some((1.0, 1.0, 1.0)));
+                    // ヒットストップを長めにして、止まりながら打ちこむ見た目に
+                    let (kbg, bkb) = if last { (80, 50) } else { (0, 5) };
+                    remote_attack_hitlag(fighter, e, tx, ty, BAIR_REPEAT_DAMAGE, 361, kbg, bkb, 10.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_KICK, 1.5);
+                }
+            }
+        }
+
         // 前空中の呪い: 10秒後に、強烈な斬撃（シールドは必ず割れる）
         if CURSE_T[v] > 0 && CURSE_BY[v] == e {
             CURSE_T[v] -= 1;
             if CURSE_T[v] % 60 == 0 && CURSE_T[v] > 0 {
                 effect_on_body(t, "sys_hit_magic", 0.4);
+            }
+            // 斬撃の直前に、ピカッと光る
+            if CURSE_T[v] == CURSE_FLASH_BEFORE {
+                effect_at(fighter.module_accessor, "sys_smash_flash", tx, ty, 2.0, Some((1.0, 1.0, 1.0)));
             }
             if CURSE_T[v] == 0 {
                 let boma = fighter.module_accessor;
@@ -652,13 +829,14 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         SHOCK_LEFT[e] = 0;
         CURSE_T[e] = 0;
         CONFUSE_LEFT[e] = 0;
+        REPEAT_LEFT[e] = 0;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
     let is_ninja = utility::get_kind(&mut *boma) == *FIGHTER_KIND_GEKKOUGA
         && WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_COLOR) == NINJA_COLOR;
     if is_ninja {
-        check_special_hi(e, st);
+        check_special_hi(boma, e, st);
         gekkouga_frame(fighter, e);
         update_debuffs(fighter, e);
     }
