@@ -7,6 +7,7 @@
 //!
 //! 技ごとの光の剣（角度は「真上 = 0度、右回り、右を向いているとき」の数え方）:
 //!   横スマ: 3本（真横・少し上・もう少し上）
+//!   下強  : 1本（向いている方から15度下）
 //!   下スマ: 4本（前に2本・後ろに2本。横スマの下2本を両側に）
 //!   上スマ: 3本（真上 → 向いている方へ少し前 → その逆）
 //!   空N   : 2本（一番近い敵へ1本、そこから15度下へ傾けた1本）
@@ -44,20 +45,22 @@ const GALACTA_COLOR: i32 = 6;
 /// 切り替わったとき、頭の上に「候補の番号」の数だけ光が縦に並ぶ（1つなら1番目）。
 /// それぞれ: (エフェクトの名前, 向きの補正（度）, 何フレーム再生してから止めるか, 大きさ)
 const SWORD_CANDIDATES: [(&str, f32, i32, f32); 5] = [
-    ("metaknight_sword", -90.0, 4, 1.3),      // 1: 剣にまとう光（上向きの形と考えた場合）
+    ("metaknight_sword", -90.0, 8, 1.3),      // 1: 剣にまとう光（上向きの形と考えた場合）
     ("metaknight_sword", 0.0, 4, 1.3),        // 2: 剣にまとう光（横向きの形と考えた場合）
     ("metaknight_smash_trace", 0.0, 6, 1.0),  // 3: 横スマの剣の軌跡
     ("sys_attack_line", 0.0, 10, 1.3),        // 4: 最初の試作の光（伸びきってから止める）
     ("metaknight_lw3_sword", -90.0, 4, 1.3),  // 5: 今の「突く勢いの線」（比べる用）
 ];
 /// 見比べモードを使うか。気に入った候補が決まったら false にして、SWORD_PICK をその番号（0から数える）にする
-const SWORD_COMPARE_MODE: bool = true;
+const SWORD_COMPARE_MODE: bool = false;
+/// 剣の横幅の倍率（剣の先の向きを「縦」として、横だけ太くする）
+const SWORD_WIDTH_MUL: f32 = 2.2;
 const SWORD_PICK: usize = 0;
 
 /// 次の剣が現れるまでの間（フレーム）
 const SWORD_GAP: i32 = 5;
 /// 現れてから、その場で止まっている時間
-const SWORD_HOLD: i32 = 20;
+const SWORD_HOLD: i32 = 32;
 /// 飛ぶ速さ・飛ぶ時間
 const SWORD_SPEED: f32 = 5.0;
 const SWORD_FLY: i32 = 60;
@@ -167,7 +170,13 @@ unsafe fn sword_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f3
     let (name, rot_off, _, scale) = SWORD_CANDIDATES[cand];
     let pos = Vector3f { x, y, z: 0.0 };
     let rot = Vector3f { x: 0.0, y: 0.0, z: ang + rot_off };
-    EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32
+    let h = EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32;
+    if h != 0 {
+        // エフェクトのもとの形は「上向き」なので、横 = x と z を太くする
+        let w = scale * SWORD_WIDTH_MUL;
+        EffectModule::set_scale(boma, h, &Vector3f { x: w, y: scale, z: w });
+    }
+    h
 }
 
 /// 離れた場所に、メタナイトの攻撃判定を出す（2フレーム後に消える）
@@ -444,6 +453,10 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
             queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0 - up, lr), n as i32);
         }
     }
+    // 下強: 1本（向いている方から少し下へ）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_LW3 && started {
+        queue_sword(e, x + lr * 16.0, y + 3.0, world_angle(105.0, lr), 0);
+    }
     // 下スマ: 4本（横スマの下2本を、前と後ろに）
     if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 && started {
         queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0, lr), 0);
@@ -481,7 +494,8 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
             }
         } else if m == hash40("attack_air_lw") {
             // 空下: 斬撃に合わせて、下向きに4本並べる
-            for (n, d) in [150.0f32, 170.0, 190.0, 210.0].iter().enumerate() {
+            // 後ろ側に出す剣ほど後ろ下へ、前側ほど前下へ向けて、広がるように
+            for (n, d) in [215.0f32, 195.0, 165.0, 145.0].iter().enumerate() {
                 let ox = lr * (n as f32 - 1.5) * 6.0;
                 queue_sword(e, x + ox, y - 4.0, world_angle(*d, lr), n as i32);
             }
