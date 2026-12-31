@@ -7,6 +7,8 @@
 //!
 //! 技ごとの光の剣（角度は「真上 = 0度、右回り、右を向いているとき」の数え方）:
 //!   横スマ: 3本（真横・少し上・もう少し上）
+//!   上強  : 真上に1本（空上と同じく、止まってから近くの敵を狙う）
+//!   横B   : 近くの敵を軽く吸いこむ
 //!   下強  : 1本（向いている方から15度下）
 //!   下スマ: 4本（前に2本・後ろに2本。横スマの下2本を両側に）
 //!   空N   : 2本（一番近い敵へ1本、そこから15度下へ傾けた1本）
@@ -15,6 +17,7 @@
 //!   空下  : 動き全体が0.5倍速。斬撃に合わせて4本（下向きに並べる）
 //!
 //! そのほか:
+//!   CPUが使うときだけ: 空中で何もしていないとき、近くの攻撃に85%で空中回避 / 30秒に1回くらい、地上で上スマ
 //!   ふっとばされやすさ: 0.5倍
 //!   シールドを張る・解除する速さ: 3倍 / 回避の後隙を少し短く
 //!   空上: 4本。しばらくして止まり、近くの敵を狙って飛ぶ（自分より上に敵がいると出ない）
@@ -111,6 +114,18 @@ const CRESCENT_CANDIDATES: [(&str, f32, f32, i32, f32); 6] = [
 const CRESCENT_COMPARE_MODE: bool = false;
 const CRESCENT_PICK: usize = 0;
 
+/// 横B（ドリルラッシュ）: 近くの敵を軽く吸いこむ（この距離の中の敵を、毎フレームこの量だけ引き寄せる）
+const SIDEB_PULL_RANGE: f32 = 60.0;
+const SIDEB_PULL: f32 = 0.6;
+
+/// CPUが使うときだけの動き
+/// 空中で何もしていないとき、近くの敵が攻撃判定を出したら、この確率で空中回避する
+const CPU_AIR_DODGE_CHANCE: f32 = 0.85;
+const CPU_THREAT_RANGE: f32 = 40.0; // この距離より近い敵の攻撃に反応する
+const CPU_DODGE_COOLDOWN: i32 = 30; // 一度反応したら、しばらく次の反応をしない
+/// だいたいこのフレームに1回、「上スマをする合図」を出す（1800 = 30秒）。合図の瞬間に地上で何もしていなければ上スマ（それ以外のときは合図を捨てる）
+const CPU_USMASH_EVERY: f32 = 1800.0;
+
 /// 上スマ: 光の柱（ビーム）
 /// パターン1: 真上・右・左の3本（間隔 BEAM_GAP） / パターン2: メタナイトを中心に4本（間隔 BEAM_GAP）
 /// 使うたびにパターンが切り替わる。合図（細い光）が出てから BEAM_WARN フレーム後にビームになる
@@ -205,6 +220,9 @@ static mut CAND_STARTED: [bool; 8] = [false; 8];
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut STALL_Y: [f32; 8] = [0.0; 8];
+static mut RAND_STATE: u32 = 0x1234_5678;
+static mut CPU_THREAT_PREV: [bool; 8] = [false; 8];
+static mut CPU_DODGE_COOL: [i32; 8] = [0; 8];
 static mut NB_T: [i32; 8] = [0; 8];
 static mut PREV_MOTION: [u64; 8] = [0; 8];
 static mut PREV_FRAME: [f32; 8] = [0.0; 8];
@@ -511,6 +529,105 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
     }
 }
 
+/// 近くの敵を、(cx, cy) の方へ少し引き寄せる
+unsafe fn pull_enemies(e: usize, cx: f32, cy: f32) {
+    for i in 0..fighter_count() {
+        if let Some(tb) = fighter_at(i) {
+            if !is_enemy(e, i, tb) {
+                continue;
+            }
+            let dx = cx - PostureModule::pos_x(tb);
+            let dy = cy - (PostureModule::pos_y(tb) + 8.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 8.0 || d > SIDEB_PULL_RANGE {
+                continue;
+            }
+            // 地上にいる相手は横だけ引き寄せる（地面にめりこまないように）
+            let on_ground = StatusModule::situation_kind(tb) == *SITUATION_KIND_GROUND;
+            let py = if on_ground { 0.0 } else { dy / d * SIDEB_PULL };
+            PostureModule::add_pos(tb, &Vector3f { x: dx / d * SIDEB_PULL, y: py, z: 0.0 });
+        }
+    }
+}
+
+unsafe fn rand01() -> f32 {
+    RAND_STATE = RAND_STATE.wrapping_mul(1103515245).wrapping_add(12345);
+    ((RAND_STATE >> 16) & 0x7FFF) as f32 / 32767.0
+}
+
+/// コンピューターが操作しているか
+unsafe fn is_cpu(e: usize) -> bool {
+    if FIGHTER_MANAGER.is_null() {
+        return false;
+    }
+    let info = FighterManager::get_fighter_information(FIGHTER_MANAGER, app::FighterEntryID(e as i32));
+    !info.is_null() && FighterInformation::is_operation_cpu(info)
+}
+
+/// 近くの敵が攻撃判定を出しているか
+unsafe fn threat_near(e: usize, x: f32, y: f32) -> bool {
+    for i in 0..fighter_count() {
+        if let Some(tb) = fighter_at(i) {
+            if !is_enemy(e, i, tb) {
+                continue;
+            }
+            let dx = PostureModule::pos_x(tb) - x;
+            let dy = PostureModule::pos_y(tb) - y;
+            if dx * dx + dy * dy > CPU_THREAT_RANGE * CPU_THREAT_RANGE {
+                continue;
+            }
+            for id in 0..8 {
+                if AttackModule::is_attack(tb, id, false) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// CPUが使うときだけの動き（空中回避の反応・ときどき上スマ）
+unsafe fn cpu_brain(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32, x: f32, y: f32) {
+    if !is_cpu(e) {
+        return;
+    }
+    let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
+
+    // 空中で何もしていないとき、攻撃に反応して空中回避
+    if CPU_DODGE_COOL[e] > 0 {
+        CPU_DODGE_COOL[e] -= 1;
+    }
+    let threat = threat_near(e, x, y);
+    let air_idle = in_air
+        && (st == *FIGHTER_STATUS_KIND_FALL
+            || st == *FIGHTER_STATUS_KIND_FALL_AERIAL
+            || st == *FIGHTER_STATUS_KIND_JUMP
+            || st == *FIGHTER_STATUS_KIND_JUMP_AERIAL);
+    // 攻撃が「出始めた瞬間」に1回だけ、確率で決める（毎フレーム決めると、ほぼ100%になってしまうため）
+    if threat && !CPU_THREAT_PREV[e] && air_idle && CPU_DODGE_COOL[e] <= 0 {
+        if rand01() < CPU_AIR_DODGE_CHANCE {
+            StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_ESCAPE_AIR, true);
+            CPU_DODGE_COOL[e] = CPU_DODGE_COOLDOWN;
+        }
+    }
+    CPU_THREAT_PREV[e] = threat;
+
+    // ときどき「上スマをする合図」。合図の瞬間に地上で何もしていなければ上スマ、そうでなければ合図はなかったことにする
+    if rand01() < 1.0 / CPU_USMASH_EVERY && !in_air {
+        let ground_idle = st == *FIGHTER_STATUS_KIND_WAIT
+            || st == *FIGHTER_STATUS_KIND_WALK
+            || st == *FIGHTER_STATUS_KIND_DASH
+            || st == *FIGHTER_STATUS_KIND_RUN
+            || st == *FIGHTER_STATUS_KIND_TURN
+            || st == *FIGHTER_STATUS_KIND_TURN_DASH
+            || st == *FIGHTER_STATUS_KIND_TURN_RUN
+            || st == *FIGHTER_STATUS_KIND_SQUAT_WAIT;
+        if ground_idle {
+            StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_ATTACK_HI4_START, true);
+        }
+    }
+}
+
 /// 自分より上（横の範囲内）に敵がいるか
 unsafe fn enemy_above(e: usize, x: f32, y: f32) -> bool {
     for i in 0..fighter_count() {
@@ -809,6 +926,19 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ATTACK_LW3 && started {
         queue_sword(e, x + lr * 6.0, y + 8.0, world_angle(105.0, lr), 0);
     }
+    // 上強: 真上に、空上と同じ「止まってから狙って飛ぶ」剣を1本（高さの条件なし）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 && started {
+        let k = queue_sword(e, x, y + 20.0, world_angle(0.0, lr), 0);
+        SW_HOME[e][k] = 1;
+    }
+    // 横B: 近くの敵を軽く吸いこむ
+    const SIDEB_MOTIONS: [&str; 6] = [
+        "special_s_start", "special_air_s_start", "special_s_drill",
+        "special_air_s_drill", "special_s_end", "special_air_s_end",
+    ];
+    if SIDEB_MOTIONS.iter().any(|n| m == hash40(n)) {
+        pull_enemies(e, x, y + 8.0);
+    }
     // 下スマ: 4本（横スマの下2本を、前と後ろに）
     if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 && started {
         queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0, lr), 0);
@@ -970,6 +1100,7 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         start_beams(boma, e, x, y);
     }
     update_beams(fighter, e);
+    cpu_brain(boma, e, st, x, y);
 }
 
 /// つかみ攻撃。7番目のカラーだけ、ヒットの見た目を魔法属性にする（ダメージなどは同じ）
