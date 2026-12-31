@@ -13,6 +13,14 @@
 //!   空前  : 3本（80度・100度・120度）
 //!   空後  : 2本（280度・260度）
 //!   空下  : 動き全体が0.5倍速。斬撃に合わせて4本（下向きに並べる）
+//!
+//! そのほか:
+//!   下B（ディメンジョンマント）: 動き全体が2倍速
+//!   空中で横に動く速さ: 1.3倍
+//!   空N・空前・空下・空上の間: 落ちない（空中で止まる）
+//!   つかみ攻撃: ヒットの見た目を魔法属性に（ダメージなどは同じ）
+//!   NB（マッハトルネイド）: 出るまでのすきが2倍。回っている間は元の攻撃判定を消して、
+//!     弱い連続ヒットで相手を巻きこみ続ける。終わる瞬間に強い攻撃判定を出してふっとばす
 
 #![feature(proc_macro_hygiene)]
 #![allow(non_snake_case)]
@@ -20,7 +28,9 @@
 use smash::app::{self, lua_bind::*, sv_battle_object};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use smash::lua2cpp::L2CFighterCommon;
+use smash::app::sv_animcmd::{frame, wait};
+use smash::app::sv_system;
+use smash::lua2cpp::{L2CAgentBase, L2CFighterCommon};
 use smash::phx::{Hash40, Vector2f, Vector3f};
 use smash_script::*;
 use smashline::*;
@@ -35,12 +45,12 @@ const SWORD_SCALE: f32 = 1.3;
 /// エフェクトは、もともと「上向き」に伸びる形なので、飛ぶ向きから90度引いて合わせる（ずれていたらここを変える）
 const SWORD_ROT_OFFSET: f32 = -90.0;
 /// 光が伸びきったところで形を止めるフレーム
-const SWORD_FREEZE_AT: i32 = 6;
+const SWORD_FREEZE_AT: i32 = 4;
 
 /// 次の剣が現れるまでの間（フレーム）
 const SWORD_GAP: i32 = 5;
 /// 現れてから、その場で止まっている時間
-const SWORD_HOLD: i32 = 10;
+const SWORD_HOLD: i32 = 20;
 /// 飛ぶ速さ・飛ぶ時間
 const SWORD_SPEED: f32 = 5.0;
 const SWORD_FLY: i32 = 60;
@@ -52,6 +62,21 @@ const SWORD_BKB: i32 = 30;
 
 /// 空下の動きの速さ
 const DAIR_RATE: f32 = 0.5;
+/// 下Bの動きの速さ
+const DOWNB_RATE: f32 = 2.0;
+/// 空中で横に動く速さの倍率
+const AIR_MOBILITY: f32 = 1.3;
+/// NBの出るまでの動きの速さ（0.5 = すきが2倍）
+const NB_START_RATE: f32 = 0.5;
+/// NBの連続ヒット（何フレームごと・ダメージ・大きさ）
+const NB_HIT_EVERY: i32 = 4;
+const NB_HIT_DAMAGE: f32 = 1.0;
+const NB_HIT_SIZE: f32 = 13.0;
+/// NBの最後のふっとばし
+const NB_FINISH_DAMAGE: f32 = 12.0;
+const NB_FINISH_KBG: i32 = 44;
+const NB_FINISH_BKB: i32 = 90;
+const NB_FINISH_SIZE: f32 = 14.0;
 
 /// 離れた場所に出す攻撃判定の番号（メタナイト本来の攻撃は若い番号を使うので、後ろの番号を使う）
 const REMOTE_ATTACK_IDS: [u64; 4] = [4, 5, 6, 7];
@@ -70,6 +95,8 @@ static mut SW_BOUNCED: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
 static mut SW_EFF: [[u32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
+static mut STALL_Y: [f32; 8] = [0.0; 8];
+static mut NB_T: [i32; 8] = [0; 8];
 static mut PREV_MOTION: [u64; 8] = [0; 8];
 static mut REMOTE_NEXT: [usize; 8] = [0; 8];
 static mut REMOTE_CLEAR: [[i32; 4]; 8] = [[0; 4]; 8];
@@ -432,12 +459,92 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         MotionModule::set_rate(boma, DAIR_RATE);
     }
 
+    let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
+
+    // 空N・空前・空下・空上の間は落ちない
+    let stall = st == *FIGHTER_STATUS_KIND_ATTACK_AIR
+        && in_air
+        && (m == hash40("attack_air_n") || m == hash40("attack_air_f") || m == hash40("attack_air_lw") || m == hash40("attack_air_hi"));
+    if stall {
+        if started || new_motion {
+            STALL_Y[e] = y;
+        }
+        KineticModule::clear_speed_energy_id(boma, *FIGHTER_KINETIC_ENERGY_ID_GRAVITY);
+        let dy = STALL_Y[e] - PostureModule::pos_y(boma);
+        if dy.abs() > 0.001 {
+            PostureModule::add_pos(boma, &Vector3f { x: 0.0, y: dy, z: 0.0 });
+        }
+    }
+
+    // 空中で横に動く速さを1.3倍に（ジャンプ・落下・空中攻撃の間だけ。ふっとび中は変えない）
+    if in_air
+        && (st == *FIGHTER_STATUS_KIND_JUMP
+            || st == *FIGHTER_STATUS_KIND_JUMP_AERIAL
+            || st == *FIGHTER_STATUS_KIND_FALL
+            || st == *FIGHTER_STATUS_KIND_FALL_AERIAL
+            || st == *FIGHTER_STATUS_KIND_ATTACK_AIR)
+    {
+        let sx = KineticModule::get_sum_speed_x(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+        let add = sx * (AIR_MOBILITY - 1.0);
+        if add.abs() > 0.001 {
+            PostureModule::add_pos(boma, &Vector3f { x: add, y: 0.0, z: 0.0 });
+        }
+    }
+
+    // 下B: 動き全体を2倍速に
+    const DOWNB_MOTIONS: [&str; 14] = [
+        "special_lw_start", "special_air_lw_start", "special_lw", "special_air_lw",
+        "special_lw_end", "special_air_lw_end", "special_lw_f", "special_air_lw_f",
+        "special_lw_b", "special_air_lw_b", "special_lw_sub_f", "special_lw_sub_b",
+        "special_lw_sub_air_f", "special_lw_sub_air_b",
+    ];
+    if DOWNB_MOTIONS.iter().any(|n| m == hash40(n)) {
+        MotionModule::set_rate(boma, DOWNB_RATE);
+    }
+
+    // NB（マッハトルネイド）
+    if m == hash40("special_n_start") || m == hash40("special_air_n_start") {
+        MotionModule::set_rate(boma, NB_START_RATE);
+        NB_T[e] = 0;
+    }
+    if m == hash40("special_n_spin") || m == hash40("special_air_n_spin") {
+        // 元の攻撃判定（0番）を消す。1番の「吸いこみ」はそのまま
+        AttackModule::clear(boma, 0, false);
+        if NB_T[e] % NB_HIT_EVERY == 0 {
+            remote_attack(fighter, e, x, y + 8.0, NB_HIT_DAMAGE, 366, 100, 20, NB_HIT_SIZE);
+        }
+        NB_T[e] += 1;
+    }
+    if (m == hash40("special_n_end") || m == hash40("special_air_n_end")) && new_motion {
+        // 終わる瞬間に、強い攻撃判定でふっとばす
+        remote_attack(fighter, e, x, y + 8.0, NB_FINISH_DAMAGE, 361, NB_FINISH_KBG, NB_FINISH_BKB, NB_FINISH_SIZE);
+        flash(boma, x, y + 8.0, 0.8);
+    }
+
     update_swords(fighter, e);
+}
+
+/// つかみ攻撃。7番目のカラーだけ、ヒットの見た目を魔法属性にする（ダメージなどは同じ）
+unsafe extern "C" fn metaknight_catchattack(agent: &mut L2CAgentBase) {
+    let boma = sv_system::battle_object_module_accessor(agent.lua_state_agent);
+    let galacta = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_COLOR) == GALACTA_COLOR;
+    let attr = if galacta { Hash40::new("collision_attr_magic") } else { Hash40::new("collision_attr_cutup") };
+    let sound = if galacta { *COLLISION_SOUND_ATTR_MAGIC } else { *COLLISION_SOUND_ATTR_CUTUP };
+    frame(agent.lua_state_agent, 1.0);
+    if macros::is_excute(agent) {
+        macros::ATTACK(agent, 0, 0, Hash40::new("top"), 1.0, 361, 100, 30, 0, 5.5, 0.0, 11.0, 9.0, None, None, None, 1.7, 1.0, *ATTACK_SETOFF_KIND_OFF, *ATTACK_LR_CHECK_F, false, 0, 0.0, 0, false, false, false, false, true, *COLLISION_SITUATION_MASK_GA, *COLLISION_CATEGORY_MASK_ALL, *COLLISION_PART_MASK_ALL, false, attr, *ATTACK_SOUND_LEVEL_S, sound, *ATTACK_REGION_BODY);
+        AttackModule::set_catch_only_all(boma, true, false);
+    }
+    wait(agent.lua_state_agent, 1.0);
+    if macros::is_excute(agent) {
+        AttackModule::clear_all(boma);
+    }
 }
 
 #[skyline::main(name = "galacta_knight")]
 pub fn main() {
     Agent::new("metaknight")
         .on_line(Main, metaknight_frame)
+        .game_acmd("game_catchattack", metaknight_catchattack, Priority::Low)
         .install();
 }
