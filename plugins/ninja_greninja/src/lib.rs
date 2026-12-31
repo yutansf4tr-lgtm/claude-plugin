@@ -237,7 +237,7 @@ const BOOMER_DAMAGE: f32 = 3.0;
 const UTHROW_PULL_RANGE: f32 = 30.0;
 const UTHROW_PULL_POWER: f32 = 0.8;
 /// 下強: 切りふだの板（畳）を出してみる（ゲームが落ちたら false にする）
-const BOARD_TRY: bool = true;
+const BOARD_TRY: bool = false;
 /// 下強: 打ち上げた敵の落ちる速さの倍率
 const DTILT_FALL_MUL: f32 = 0.5;
 /// みがわり人形: 回って見せるために、左右反転も使うか（体の骨を回す方法が効かなかったら true にする）
@@ -1277,6 +1277,7 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                     LOCK_DMG[v] = DamageModule::damage(t, 0);
                     LOCK_WAIT[v] = 6;
                     if BOARD_TRY {
+                        // （板は今は使わない）
                         try_board(boma, e, tx, ty);
                     }
                     LOCK_LEFT[v] = 0;
