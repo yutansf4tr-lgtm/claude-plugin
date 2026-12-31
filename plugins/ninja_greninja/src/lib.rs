@@ -49,6 +49,8 @@
 //     下スマ  : 下スマ本来の攻撃をなくして、氷の爆発だけにした（確実に凍らせる）
 //   空上・空後・空N・横B・空前・壁の手裏剣は、当たったときだけ忍術を使う（外れたら1秒、忍術の技が出せない）
 //   忍術を使った（なくなった）瞬間、0.5秒ほど体が青く光る
+//   忍術はストック制: 下アピールでためるたびに1つ（最大3つ）。時間では消えない。頭の上の光で数がわかる
+//   敵から受けるダメージ: ストック 0 で1.8倍、1 で2倍、2 で2.3倍、3 で2.7倍
 //   忍術がたまった瞬間、0.5秒ほど体が青く光る
 
 use smash::app::{self, lua_bind::*, sv_battle_object, utility};
@@ -67,7 +69,10 @@ const DAMAGE_TAKEN_MUL: f32 = 2.0;
 /// 忍術のチャージに必要な、下アピールのフレーム数
 const CHARGE_FRAMES: f32 = 60.0;
 /// 忍術が続く時間（フレーム。1800 = 30秒）
-const NINJUTSU_FRAMES: i32 = 1800;
+/// 忍術のストック（下アピールでためるたびに1つ増える。最大3つ。時間では消えない）
+const MAX_STOCK: i32 = 3;
+/// 敵から受けるダメージの倍率（ストック 0・1・2・3 のとき）
+const DAMAGE_MUL_BY_STOCK: [f32; 4] = [1.8, 2.0, 2.3, 2.7];
 /// チャージ中に、電撃のエフェクトを出す間隔（フレーム）
 
 /// 横強: 電撃のダメージの間隔・回数・ダメージ
@@ -79,8 +84,8 @@ const SHOCK_DAMAGE: f32 = 2.0;
 const DASH_SPEED_MUL: f32 = 4.0;
 const DASH_BOMB_EVERY: i32 = 4;
 const DASH_BOMB_DELAY: i32 = 60; // 通ってから約1秒で爆発（見てから避けられる）
-const DASH_BOMB_DAMAGE: f32 = 8.0;
-const DASH_BOMB_SIZE: f32 = 11.0;
+const DASH_BOMB_DAMAGE: f32 = 12.0;
+const DASH_BOMB_SIZE: f32 = 13.0;
 const DASH_BOMB_HITLAG: f32 = 1.2; // ヒットストップの長さ（倍率）
 
 /// 前空中: 斬撃までの時間・ダメージ・大きさ・シールドへのダメージ（大きいほど割れやすい）
@@ -158,7 +163,9 @@ const DODGE_CANCEL_AIR: f32 = 30.0; // 空中回避
 /// 忍術がたまった瞬間、体が青く光る時間
 const CHARGE_TINT_FRAMES: i32 = 30;
 /// DA の爆発を置く間隔（距離）
-const DASH_BOMB_SPACING: f32 = 14.0;
+const DASH_BOMB_SPACING: f32 = 28.0; // 半分の数に
+/// DA の爆発: 置いた順に、この間隔で1つずつ爆発する（0.5秒）
+const DASH_BOMB_CHAIN: i32 = 30;
 /// 下強: 打ち上げた敵の動きの遅さ（2 = 0.5倍速）
 const DTILT_SLOW: u8 = 2;
 /// 弱の手裏剣のダメージの倍率（最小溜め 3% → 約 1%）
@@ -181,7 +188,7 @@ const YLBOMB_SIZE: f32 = 14.0;
 /// 落ちてくる手裏剣の傾きが逆に見えたら -1.0 にする
 const SH_ROT_SIGN: f32 = 1.0;
 /// 前投げ: 投げた敵が手から離れてから、泡で止めるまでのフレーム
-const FTHROW_AFTER_RELEASE: i32 = 12;
+const FTHROW_AFTER_RELEASE: i32 = 6;
 
 /// 忍術の下回避: みがわり人形（自動で動く）
 const DOLL_LIFE: i32 = 3600; // 60秒
@@ -202,7 +209,7 @@ const FIRE_DELAY: i32 = 20; // 横アピールしてから光が出るまで
 const FIRE_SPEED: f32 = 2.0; // 光が地面を滑る速さ
 const FIRE_TRAVEL: i32 = 90; // 滑る時間（そのあとは地雷として残る）
 const FIRE_MINE_LIFE: i32 = 600; // 地雷として残る時間（10秒）
-const FIRE_LINE_HEIGHT: f32 = 40.0; // 光から上へ伸びる、見えない線の高さ
+const FIRE_LINE_HEIGHT: f32 = 70.0; // 光から上へ伸びる、見えない線の高さ
 const FIRE_LINE_HALF: f32 = 6.0; // 線の太さ（半分）
 const FIRE_FLASH_WAIT: i32 = 15; // ピカッと光ってから火柱が出るまで
 const FIRE_FIRST_DAMAGE: f32 = 18.0;
@@ -237,13 +244,15 @@ const DTILT_FALL_MUL: f32 = 0.5;
 const DOLL_USE_FLIP: bool = false;
 
 /// 弱3段目: 螺旋の大手裏剣（広がり切るまでの時間・最大の半径・回る速さ・ダメージ）
-const SPIRAL_FRAMES: i32 = 120;
-const SPIRAL_RADIUS: f32 = 70.0;
+const SPIRAL_FRAMES: i32 = 180;
+const SPIRAL_RADIUS: f32 = 140.0;
 const SPIRAL_SPEED: f32 = 9.0; // 度/フレーム
-const SPIRAL_DAMAGE: f32 = 2.0;
+const SPIRAL_DAMAGE: f32 = 1.5;
 /// 縛りの術（その場の空中回避）: 続く時間・ゆっくり引き寄せる強さ・離れられる距離
-const CHAIN_FRAMES: i32 = 300;
-const CHAIN_PULL: f32 = 0.5;
+const CHAIN_FRAMES: i32 = 420; // 7秒
+const CHAIN_PULL: f32 = 0.3; // 遠いときの引き寄せる強さ
+const CHAIN_PULL_NEAR: f32 = 1.0; // 近いときの強さ（距離4で最大）
+const CHAIN_NEAR_FROM: f32 = 80.0; // この距離から近づくほど強くなる
 const CHAIN_MAX_DIST: f32 = 60.0;
 
 /// 下B: 回復する量
@@ -255,7 +264,7 @@ const HEAL_SOUNDS: [&str; 5] = ["se_item_food_eat", "se_common_heal", "se_item_h
 const DAIR_OFFSETS: [f32; 5] = [0.0, 12.0, -12.0, 24.0, -24.0];
 const DAIR_HIT_START: i32 = 6;
 const DAIR_HIT_EVERY: i32 = 2;
-const DAIR_HIT_DAMAGE: f32 = 1.2;
+const DAIR_HIT_DAMAGE: f32 = 2.5;
 const DAIR_HIT_HALF_WIDTH: f32 = 16.0;
 const DAIR_HIT_SIZE: f32 = 6.0;
 
@@ -326,12 +335,15 @@ const M_JAB3: i32 = 25;
 const M_CHAIN: i32 = 26;
 static mut CHAIN_T: [i32; 8] = [0; 8];
 static mut CHAIN_TGT: [i32; 8] = [-1; 8];
-const M_WALL: i32 = 24; // 壁張りつき中の手裏剣（忍術の技の状態はない。当たったら忍術を使う判定だけに使う）
+const M_WALL: i32 = 24;
+static mut TICK: [i32; 8] = [0; 8];
+const STOCK_LIGHT_HEIGHT: f32 = 24.0; // ストックの光を出す高さ // 壁張りつき中の手裏剣（忍術の技の状態はない。当たったら忍術を使う判定だけに使う）
 static mut PEND_T: [i32; 8] = [0; 8]; // 当たったら忍術を使う技: 当たるのを待つ残りフレーム
 static mut PEND_KIND: [i32; 8] = [0; 8];
 static mut NINJ_CD: [i32; 8] = [0; 8]; // 外れたあと、忍術の技が出せない残りフレーム
 static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut AIR_JUMPS: [i32; 8] = [0; 8];
+static mut LAST_JC: [i32; 8] = [0; 8];
 static mut GUARD_T: [i32; 8] = [0; 8];
 static mut PARRY_DONE: [bool; 8] = [false; 8];
 static mut LOCK_LASTY: [f32; 8] = [0.0; 8];
@@ -370,6 +382,7 @@ static mut DOLL_SETX: [f32; 8] = [0.0; 8]; // 前のフレームに置いた位�
 static mut HEAL_WAIT: [i32; 8] = [0; 8];
 static mut TINT_T: [i32; 8] = [0; 8];
 static mut DASH_DIST: [f32; 8] = [0.0; 8];
+static mut DASH_BOMB_N: [i32; 8] = [0; 8]; // この DA で置いた爆発の数
 static mut FTHROW_RELEASED: [bool; 8] = [false; 8];
 static mut LOG_LEFT: [i32; 8] = [0; 8];
 static mut LOG_T: [i32; 8] = [0; 8];
@@ -675,6 +688,14 @@ fn is_pending_kind(kind: i32) -> bool {
     kind == M_UAIR || kind == M_BAIR || kind == M_NAIR || kind == M_SIDEB || kind == M_FAIR || kind == M_WALL
 }
 
+/// 忍術のストックを1つ使う
+unsafe fn use_stock(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    if NINJUTSU_T[e] > 0 {
+        NINJUTSU_T[e] -= 1;
+    }
+    ninjutsu_spent(boma, e);
+}
+
 /// 忍術を使った（なくなった）合図: 0.5秒ほど体が青く光る
 unsafe fn ninjutsu_spent(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     TINT_T[e] = CHARGE_TINT_FRAMES;
@@ -687,8 +708,7 @@ unsafe fn use_ninjutsu(boma: *mut app::BattleObjectModuleAccessor, e: usize, st:
         PEND_T[e] = 150;
         PEND_KIND[e] = kind;
     } else {
-        NINJUTSU_T[e] = 0;
-        ninjutsu_spent(boma, e);
+        use_stock(boma, e);
     }
     MOVE_STATUS[e] = st;
     MOVE_KIND[e] = kind;
@@ -781,7 +801,8 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
     } else {
         let diff = dmg - PREV_DAMAGE[e];
         if diff > 0.01 && diff < 100.0 {
-            let extra = diff * (DAMAGE_TAKEN_MUL - 1.0);
+            let mul = DAMAGE_MUL_BY_STOCK[(NINJUTSU_T[e].clamp(0, MAX_STOCK)) as usize];
+            let extra = diff * (mul - 1.0);
             DamageModule::add_damage(boma, extra, 0);
             PREV_DAMAGE[e] = dmg + extra;
         } else {
@@ -821,7 +842,10 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
         }
         if down && !CHARGE_DONE[e] && frame >= CHARGE_FRAMES {
             CHARGE_DONE[e] = true;
-            NINJUTSU_T[e] = NINJUTSU_FRAMES;
+            // ストックを1つ増やす（最大3つ）
+            if NINJUTSU_T[e] < MAX_STOCK {
+                NINJUTSU_T[e] += 1;
+            }
             effect_on_body(boma, "sys_hit_elec", 1.5);
             effect_on_body(boma, "sys_smash_flash", 1.5);
         }
@@ -853,13 +877,9 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
 
     // 忍術の時間が減っていく
     if NINJUTSU_T[e] > 0 {
-        NINJUTSU_T[e] -= 1;
-        if NINJUTSU_T[e] == 0 && PEND_T[e] == 0 {
-            // 時間切れ
-            ninjutsu_spent(boma, e);
-        }
-        // 忍術で変わる技を出したら、忍術を使う（当たるのを待っている間と、外れた直後は出せない）
-        if PEND_T[e] == 0 && NINJ_CD[e] == 0 {
+        // 忍術で変わる技を出したら、忍術を使う
+        //   （当たるのを待っている間・外れた直後・忍術の技を使っている途中は、次の忍術は出ない）
+        if PEND_T[e] == 0 && NINJ_CD[e] == 0 && MOVE_STATUS[e] < 0 {
             let kind = ninjutsu_move(boma, st);
             if kind != 0 {
                 use_ninjutsu(boma, e, st, kind);
@@ -879,6 +899,12 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
             || (MOVE_KIND[e] == M_USMASH
                 && (st == *FIGHTER_STATUS_KIND_ATTACK_HI4_START || st == *FIGHTER_STATUS_KIND_ATTACK_HI4_HOLD || st == *FIGHTER_STATUS_KIND_ATTACK_HI4))
             || (MOVE_KIND[e] == M_JAB && st == *FIGHTER_STATUS_KIND_ATTACK_100)
+            || (MOVE_KIND[e] == M_NB
+                && (st == *FIGHTER_STATUS_KIND_SPECIAL_N
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_N_HOLD
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_N_SHOT
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_N_MAX_START
+                    || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_N_MAX_SHOT))
             || (MOVE_KIND[e] == M_SIDEB
                 && (st == *FIGHTER_STATUS_KIND_SPECIAL_S
                     || st == *FIGHTER_GEKKOUGA_STATUS_KIND_SPECIAL_S_ATTACK
@@ -1088,6 +1114,7 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
         DASH_PREV_X[e] = PostureModule::pos_x(boma);
         DASH_ADDED[e] = 0.0;
         DASH_DIST[e] = 0.0;
+        DASH_BOMB_N[e] = 0;
         // 敵を押さずに、すり抜ける
         JostleModule::set_status(boma, false);
         JOSTLE_OFF[e] = true;
@@ -1159,7 +1186,9 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
                 DASH_DIST[e] -= DASH_BOMB_SPACING;
                 if let Some(s) = BOMB_T[e].iter().position(|&t| t == 0) {
                     BOMB_POS[e][s] = (PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 6.0);
-                    BOMB_T[e][s] = DASH_BOMB_DELAY;
+                    // 後に置いたものほど遅れて、0.5秒ごとに1つずつ爆発する
+                    BOMB_T[e][s] = DASH_BOMB_DELAY + DASH_BOMB_N[e] * DASH_BOMB_CHAIN;
+                    DASH_BOMB_N[e] += 1;
                     effect_at(boma, "sys_smash_flash", BOMB_POS[e][s].0, BOMB_POS[e][s].1, 0.4, Some((0.4, 0.9, 1.0)));
                 }
             }
@@ -1194,7 +1223,7 @@ unsafe fn during_move(fighter: &mut L2CFighterCommon, e: usize, st: i32) {
         M_JAB => {
             // 百裂（連打）になったら、最小溜めの手裏剣をどんどん前へ
             //   百裂を続けている間は、ずっと出し続ける。向きは少しずつランダムにばらつかせる
-            if MOVE_T[e] % JAB_EVERY == 1 {
+            if MOVE_T[e] % JAB_EVERY == 1 && MotionModule::motion_kind(boma) != hash40("attack_100_end") {
                 let lr = PostureModule::lr(boma);
                 let x = PostureModule::pos_x(boma) + lr * 8.0;
                 let y = PostureModule::pos_y(boma) + 7.0 + (rand01() * 2.0 - 1.0) * 2.0;
@@ -1354,8 +1383,8 @@ unsafe fn update_bombs(fighter: &mut L2CFighterCommon, e: usize) {
                 y,
                 DASH_BOMB_DAMAGE,
                 361,
-                60,
-                45,
+                75,
+                55,
                 DASH_BOMB_SIZE,
                 0,
                 "collision_attr_normal",
@@ -1368,9 +1397,8 @@ unsafe fn update_bombs(fighter: &mut L2CFighterCommon, e: usize) {
 
 /// 上B は、忍術の技の種類とは別に、出した瞬間に透明にする
 unsafe fn check_special_hi(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32) {
-    if NINJUTSU_T[e] > 0 && PEND_T[e] == 0 && NINJ_CD[e] == 0 && st == *FIGHTER_STATUS_KIND_SPECIAL_HI {
-        NINJUTSU_T[e] = 0;
-        ninjutsu_spent(boma, e);
+    if NINJUTSU_T[e] > 0 && PEND_T[e] == 0 && NINJ_CD[e] == 0 && st == *FIGHTER_STATUS_KIND_SPECIAL_HI && PREV_ST[e] != *FIGHTER_STATUS_KIND_SPECIAL_HI {
+        use_stock(boma, e);
         if INVIS_T[e] == 0 {
             // 名前表示の今の状態を覚えておく（透明が終わったら戻す）
             CURSOR_SAVED[e] = (
@@ -1430,6 +1458,14 @@ unsafe fn update_debuffs(fighter: &mut L2CFighterCommon, e: usize) {
                 let last = REPEAT_LEFT[v] == 0;
                 if REPEAT_KIND[v] == M_SIDEB {
                     REPEAT_T[v] = SIDEB_REPEAT_EVERY;
+                    // ゲッコウガが、敵の左右へ何度も移動しながら斬る（連撃に見えるように）
+                    let gb = fighter.module_accessor;
+                    let side: f32 = if REPEAT_LEFT[v] % 2 == 0 { 1.0 } else { -1.0 };
+                    PostureModule::set_pos(gb, &Vector3f { x: pxv + side * 12.0, y: pyv, z: 0.0 });
+                    KineticModule::clear_speed_all(gb);
+                    PostureModule::set_lr(gb, -side);
+                    PostureModule::update_rot_y_lr(gb);
+                    effect_at(gb, "sys_smash_flash", pxv + side * 12.0, pyv + 8.0, 0.4, Some((0.5, 0.6, 1.0)));
                     effect_at(fighter.module_accessor, "sys_smash_flash", tx, ty, 0.6, Some((0.5, 0.6, 1.0)));
                     let (kbg, bkb) = if last { (70, 60) } else { (0, 20) };
                     remote_attack(fighter, e, tx, ty, SIDEB_REPEAT_DAMAGE, 361, kbg, bkb, 10.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_PUNCH);
@@ -1835,8 +1871,7 @@ unsafe fn resolve_pending(boma: *mut app::BattleObjectModuleAccessor, e: usize) 
     if hit {
         // 当たった: ここで忍術を使う
         PEND_T[e] = 0;
-        NINJUTSU_T[e] = 0;
-        ninjutsu_spent(boma, e);
+        use_stock(boma, e);
         return;
     }
     if !shuriken && MOVE_STATUS[e] < 0 {
@@ -1860,11 +1895,27 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
     PREV_ST[e] = st;
     let ready = NINJUTSU_T[e] > 0 && PEND_T[e] == 0 && NINJ_CD[e] == 0;
 
+    // ストックの数を、頭の左上・真上・右上の小さな光で見せる
+    if NINJUTSU_T[e] > 0 && DOLL_AGE[e] >= 0 && (StatusModule::status_kind(boma) != *FIGHTER_STATUS_KIND_DEAD) {
+        TICK[e] += 1;
+        if TICK[e] % 6 == 0 {
+            let x = PostureModule::pos_x(boma);
+            let y = PostureModule::pos_y(boma) + STOCK_LIGHT_HEIGHT;
+            let offs: [(f32, f32); 3] = [(-6.0, -1.5), (0.0, 1.5), (6.0, -1.5)];
+            for k in 0..(NINJUTSU_T[e].min(MAX_STOCK) as usize) {
+                effect_at(boma, "sys_smash_flash", x + offs[k].0, y + offs[k].1, 0.15, Some((0.3, 0.7, 1.0)));
+            }
+        }
+    }
+
     // 空中ジャンプ: 忍術がたまっていると4回まで。回数ごとに飛ぶ力が弱くなる
     if StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND {
         AIR_JUMPS[e] = 0;
     }
-    if st == *FIGHTER_STATUS_KIND_JUMP_AERIAL && prev != *FIGHTER_STATUS_KIND_JUMP_AERIAL {
+    let jc = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT);
+    let new_jump = st == *FIGHTER_STATUS_KIND_JUMP_AERIAL && (prev != *FIGHTER_STATUS_KIND_JUMP_AERIAL || jc > LAST_JC[e]);
+    LAST_JC[e] = jc;
+    if new_jump {
         AIR_JUMPS[e] += 1;
         let n = AIR_JUMPS[e];
         if n >= 2 && n <= 4 {
@@ -1877,6 +1928,7 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
         let max = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT_MAX);
         if WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT) >= max {
             WorkModule::set_int(boma, max - 1, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT);
+            LAST_JC[e] = max - 1;
         }
     }
 
@@ -1892,8 +1944,7 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
         let easy = st == *FIGHTER_STATUS_KIND_GUARD_DAMAGE && prev != *FIGHTER_STATUS_KIND_GUARD_DAMAGE && GUARD_T[e] <= PARRY_EASY_FRAMES;
         if ready && !PARRY_DONE[e] && (real || easy) {
             PARRY_DONE[e] = true;
-            NINJUTSU_T[e] = 0;
-            ninjutsu_spent(boma, e);
+            use_stock(boma, e);
             let x = PostureModule::pos_x(boma);
             let y = PostureModule::pos_y(boma) + 8.0;
             effect_at(boma, "sys_smash_flash", x, y, 1.2, Some((0.6, 0.9, 1.0)));
@@ -1922,10 +1973,15 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
             let dir = Vector2f { x: 14.0, y: 0.0 };
             (GroundModule::ray_check(boma, &from, &dir, true) as u64) != 0
         };
-        let dir = if right_wall { -1.0 } else { 1.0 };
-        for deg in [0.0f32, 35.0, -35.0].iter() {
-            let a = deg.to_radians();
-            spawn_shuriken(fighter, e, x + dir * 6.0, y, dir * a.cos() * 3.6, a.sin() * 3.6, 0.4, 1.0, 50, SH_STRAIGHT, FX_NONE);
+        let dir: f32 = if right_wall { -1.0 } else { 1.0 };
+        // 一番近い敵へ向けて、6枚を扇形に投げる（少し追いかける）
+        let i = nearest_enemy(boma, e, x, y, 400.0);
+        let base = if let Some((tx, ty)) = body_pos(i) { (ty - y).atan2(tx - x) } else if dir > 0.0 { 0.0 } else { std::f32::consts::PI };
+        for k in 0..6 {
+            let a = base + ((k as f32) - 2.5) * 6.0f32.to_radians();
+            if let Some(s) = spawn_shuriken(fighter, e, x + dir * 6.0, y, a.cos() * 4.5, a.sin() * 4.5, 0.7, 1.2, 60, SH_HOMING, FX_NONE) {
+                SH_LOCK_TARGET[s] = i;
+            }
         }
         // 当たったら忍術を使う
         PEND_T[e] = 60;
@@ -1944,13 +2000,19 @@ unsafe fn extra_moves(fighter: &mut L2CFighterCommon, e: usize) {
                 let dx = gx - tx;
                 let dy = gy - ty;
                 let d = (dx * dx + dy * dy).sqrt().max(0.01);
-                if d > 12.0 {
-                    let mut p = CHAIN_PULL;
-                    if d > CHAIN_MAX_DIST {
-                        p += (d - CHAIN_MAX_DIST) * 0.3;
+                let _ = CHAIN_MAX_DIST;
+                if d > 4.0 {
+                    // 近いほど少しずつ強くなる（距離4で最大）。遠くても強くはならない
+                    let k = ((CHAIN_NEAR_FROM - d) / (CHAIN_NEAR_FROM - 4.0)).clamp(0.0, 1.0);
+                    let p = (CHAIN_PULL + (CHAIN_PULL_NEAR - CHAIN_PULL) * k).min(d - 4.0);
+                    let grounded = StatusModule::situation_kind(t) == *SITUATION_KIND_GROUND;
+                    // 地上にいる敵は横だけ引っぱる（宙に浮かないように）
+                    let py = if grounded { 0.0 } else { dy / d * p };
+                    PostureModule::add_pos(t, &Vector3f { x: dx / d * p, y: py, z: 0.0 });
+                    // 地上にいたのに足元に地面がなくなったら、落ちる状態にする（崖の外で浮かないように）
+                    if grounded && !ground_below(boma, PostureModule::pos_x(t), PostureModule::pos_y(t), 4.0) {
+                        StatusModule::change_status_force(t, *FIGHTER_STATUS_KIND_FALL, false);
                     }
-                    let p = p.min(d - 12.0);
-                    PostureModule::add_pos(t, &Vector3f { x: dx / d * p, y: dy / d * p, z: 0.0 });
                 }
                 // 鎖の見た目: ゲッコウガと敵の間に、光の点を並べる
                 if CHAIN_T[e] % 3 == 0 {
@@ -2152,8 +2214,9 @@ unsafe fn update_fire(fighter: &mut L2CFighterCommon, e: usize) {
                 }
             }
             if FIRE_T[e] % 5 == 0 {
-                for k in 0..3 {
-                    effect_at(boma, "sys_hit_fire", x, y + 4.0 + k as f32 * 14.0, 1.4, None);
+                // 高さ2倍。上へいくほど、ほんの少しずつ小さく
+                for k in 0..5 {
+                    effect_at(boma, "sys_hit_fire", x, y + 4.0 + k as f32 * 15.0, 1.4 - k as f32 * 0.06, None);
                 }
             }
             if FIRE_T[e] % FIRE_MULTI_EVERY == 0 {
@@ -2161,11 +2224,14 @@ unsafe fn update_fire(fighter: &mut L2CFighterCommon, e: usize) {
                 if n == 0 {
                     effect_at(boma, "sys_bomb_a", x, cy, 1.0, Some((1.0, 0.4, 0.1)));
                     remote_attack(fighter, e, x, cy, FIRE_FIRST_DAMAGE, 90, 0, 20, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                    remote_attack(fighter, e, x, cy + FIRE_PILLAR_SIZE * 1.8, FIRE_FIRST_DAMAGE, 90, 0, 20, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
                 } else if n <= FIRE_MULTI_COUNT {
                     remote_attack(fighter, e, x, cy, FIRE_MULTI_DAMAGE, 90, 0, 15, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                    remote_attack(fighter, e, x, cy + FIRE_PILLAR_SIZE * 1.8, FIRE_MULTI_DAMAGE, 90, 0, 15, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
                 } else {
                     effect_at(boma, "sys_bomb_b", x, cy + 10.0, 1.2, Some((1.0, 0.4, 0.1)));
                     remote_attack(fighter, e, x, cy, FIRE_FINAL_DAMAGE, 80, 85, 60, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                    remote_attack(fighter, e, x, cy + FIRE_PILLAR_SIZE * 1.8, FIRE_FINAL_DAMAGE, 80, 85, 60, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
                     FIRE_STATE[e] = FIRE_NONE;
                     return;
                 }
@@ -2786,6 +2852,12 @@ unsafe fn spawn_shuriken(
 
 /// 手裏剣を、決めた位置・大きさ・向きに置く
 unsafe fn place_shuriken(s: usize, wb: *mut app::BattleObjectModuleAccessor) {
+    // 壁や床に当たって消えないようにする
+    GroundModule::set_collidable(wb, false);
+    // 敵に触れたときのダメージをこちらで出す手裏剣は、手裏剣自身では当てない（当たって消えずに貫通する）
+    if SH_TOUCH_DMG[s] > 0.0 || SH_MODE[s] == SH_SPIRAL {
+        AttackModule::clear_all(wb);
+    }
     PostureModule::set_pos(wb, &Vector3f { x: SH_X[s], y: SH_Y[s], z: 0.0 });
     KineticModule::clear_speed_all(wb);
     PostureModule::set_scale(wb, SH_SCALE[s], false);
@@ -3097,7 +3169,7 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                 SH_VY[s] = ny - SH_Y[s];
                 SH_X[s] = nx;
                 SH_Y[s] = ny;
-                if SH_T[s] % 6 == 0 {
+                if SH_T[s] % 3 == 0 {
                     remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, 12.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
                 }
             }
@@ -3201,13 +3273,25 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
         }
 
         // 敵に触れたら、決めたダメージを与えて消える（空中N など）
-        if SH_TOUCH_DMG[s] > 0.0 && !SH_DONE[s] && !SH_VIRTUAL[s] {
-            let i = nearest_enemy(boma, e, SH_X[s], SH_Y[s], TOUCH_RANGE);
-            if let Some((tx, ty)) = body_pos(i) {
-                SH_DONE[s] = true;
-                remote_attack(fighter, e, tx, ty, SH_TOUCH_DMG[s], 361, 50, 30, 10.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
-                kill_shuriken(fighter, s);
-                continue;
+        if SH_TOUCH_DMG[s] > 0.0 && !SH_VIRTUAL[s] {
+            // 触れた敵に1回ずつ当てて、そのまま貫通していく
+            for i in 0..fighter_count() {
+                if SH_DRAG[s] & (1 << i) != 0 {
+                    continue;
+                }
+                if let Some(t) = fighter_at(i) {
+                    if !is_enemy(boma, e, i, t) {
+                        continue;
+                    }
+                    let tx = PostureModule::pos_x(t);
+                    let ty = PostureModule::pos_y(t) + 8.0;
+                    let dx = tx - SH_X[s];
+                    let dy = ty - SH_Y[s];
+                    if dx * dx + dy * dy < TOUCH_RANGE * TOUCH_RANGE {
+                        SH_DRAG[s] |= 1 << i;
+                        remote_attack(fighter, e, tx, ty, SH_TOUCH_DMG[s], 361, 50, 30, 10.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
+                    }
+                }
             }
         }
 
