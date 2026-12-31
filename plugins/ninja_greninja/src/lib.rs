@@ -16,7 +16,7 @@
 //     前空中  : 当てた敵に呪いをかけ、10秒後に、敵の位置で強烈な斬撃（シールドは必ず割れる。回避でかわせる）
 //     横スマ  : 近くに敵がいると、放つ瞬間に敵の目の前へ瞬間移動（シールドや回避ではかわせる）
 //     下スマ  : 自分を中心に、白い氷の爆発（凍らせる）
-//     上B     : 14秒間、姿が見えなくなる
+//     上B     : 出してすぐ左スティックを下に倒すと、10秒間姿が見えなくなる（倒さなければふつうの上B）
 //     下投げ  : 当てた敵に呪いをかけ、20フレームごとに、向きを反対にして混乱させる
 //     横B     : 当たると、同じ攻撃が何回も繰り返される（最後の1回で吹っ飛ばす）
 //     空中後ろ: 当たると、数フレームごとに止まりながら連撃
@@ -45,7 +45,7 @@
 //     ジャストシールド: 弱い手裏剣を投げ返す（シールドを出してすぐに受けた攻撃も、成功扱い）
 //     壁張りつき中に A: 前・斜め上・斜め下へ手裏剣
 //     弱3段目 : 大きい手裏剣2枚が、出た場所を中心に逆向きに回りながら広がる（地面も突き抜ける）
-//     その場の空中回避: 縛りの術（一番近い敵と光の鎖でつながり、5秒間ゆっくり引き寄せる）
+//     その場の空中回避中に A: 縛りの術（一番近い敵と光の鎖でつながり、5秒間ゆっくり引き寄せる）
 //     下スマ  : 下スマ本来の攻撃をなくして、氷の爆発だけにした（確実に凍らせる）
 //   空上・空後・空N・横B・空前・壁の手裏剣は、当たったときだけ忍術を使う（外れたら1秒、忍術の技が出せない）
 //   忍術を使った（なくなった）瞬間、0.5秒ほど体が青く光る
@@ -244,13 +244,14 @@ const DTILT_FALL_MUL: f32 = 0.5;
 const DOLL_USE_FLIP: bool = false;
 
 /// 弱3段目: 螺旋の大手裏剣（広がり切るまでの時間・最大の半径・回る速さ・ダメージ）
-const SPIRAL_FRAMES: i32 = 180;
+const SPIRAL_FRAMES: i32 = 270; // 広がり方をゆっくりにして、範囲内をくまなく切る
 const SPIRAL_RADIUS: f32 = 140.0;
 const SPIRAL_SPEED: f32 = 9.0; // 中心近くでの回る速さの上限（度/フレーム）
 const SPIRAL_LINEAR_SPEED: f32 = 4.0; // 外側でも、この速さ以上では動かない（外側の敵にも当たるように）
 const SPIRAL_DAMAGE: f32 = 1.5;
+const SPIRAL_SIZE: f32 = 20.0; // 攻撃判定の大きさ
 /// 縛りの術（その場の空中回避）: 続く時間・ゆっくり引き寄せる強さ・離れられる距離
-const CHAIN_FRAMES: i32 = 420; // 7秒
+const CHAIN_FRAMES: i32 = 300; // 5秒
 const CHAIN_PULL: f32 = 0.4; // ふだんの引き寄せる強さ
 const CHAIN_FAR_MUL: f32 = 0.2; // 離れすぎたときの、引き戻す強さ（離れた距離 × この値）
 const CHAIN_PULL_NEAR: f32 = 1.0; // 近いときの強さ（距離4で最大）
@@ -274,8 +275,10 @@ const DAIR_HIT_SIZE: f32 = 6.0;
 const ICE_BLAST_SIZE: f32 = 34.0;
 const ICE_BLAST_DAMAGE: f32 = 15.0;
 
-/// 上B: 姿が見えなくなる時間（フレーム。840 = 14秒）
-const INVISIBLE_FRAMES: i32 = 840;
+/// 上B: 姿が見えなくなる時間（フレーム。600 = 10秒）
+const INVISIBLE_FRAMES: i32 = 600;
+/// 上B: 出してから、このフレーム以内に左スティックを下に倒すと透明になる
+const UPB_DOWN_WINDOW: i32 = 10;
 
 /// 下投げ: 混乱させる間隔・回数
 const CONFUSE_INTERVAL: i32 = 20;
@@ -300,6 +303,7 @@ static mut MOVE_KIND: [i32; 8] = [0; 8]; // 忍術を使っている技の種類
 static mut MOVE_HIT: [bool; 8] = [false; 8]; // その技が、もう当たったか
 static mut MOVE_T: [i32; 8] = [0; 8]; // その技を始めてからのフレーム数
 static mut INVIS_T: [i32; 8] = [0; 8]; // 姿が見えない残りフレーム
+static mut UPB_WATCH: [i32; 8] = [0; 8]; // 上Bの「すぐ下」入力を見張る残りフレーム
 static mut DASH_PREV_X: [f32; 8] = [0.0; 8];
 static mut DASH_ADDED: [f32; 8] = [0.0; 8];
 static mut JOSTLE_OFF: [bool; 8] = [false; 8]; // DA 中、敵を押さずにすり抜けているか
@@ -383,6 +387,7 @@ static mut DOLL_ROT: [f32; 8] = [0.0; 8];
 static mut DOLL_SETX: [f32; 8] = [0.0; 8]; // 前のフレームに置いた位置（殴られて動いたか調べる）
 static mut HEAL_WAIT: [i32; 8] = [0; 8];
 static mut TINT_T: [i32; 8] = [0; 8];
+static mut TINT_RED: [bool; 8] = [false; 8];
 static mut DASH_DIST: [f32; 8] = [0.0; 8];
 static mut DASH_BOMB_N: [i32; 8] = [0; 8]; // この DA で置いた爆発の数
 static mut FTHROW_RELEASED: [bool; 8] = [false; 8];
@@ -701,7 +706,10 @@ unsafe fn use_stock(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
 /// 忍術を使った（なくなった）合図: 0.5秒ほど体が青く光る
 unsafe fn ninjutsu_spent(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     TINT_T[e] = CHARGE_TINT_FRAMES;
+    TINT_RED[e] = NINJUTSU_T[e] <= 0; // 0になったときは赤く光る
     effect_on_body(boma, "sys_smash_flash", 0.8);
+    // 残りのストックの数も、頭の上でキラッと見せる
+    STOCK_SHOW[e] = 9;
 }
 
 unsafe fn use_ninjutsu(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32, kind: i32) {
@@ -748,8 +756,9 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
     } else if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR
         && ControlModule::get_stick_x(boma).abs() < 0.2
         && ControlModule::get_stick_y(boma).abs() < 0.2
+        && ControlModule::check_button_trigger(boma, *CONTROL_PAD_BUTTON_ATTACK)
     {
-        // スティックを倒さない空中回避
+        // スティックを倒さない空中回避の途中で A を押した
         M_CHAIN
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_HI3 {
         M_UTILT
@@ -947,7 +956,7 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
     if TINT_T[e] > 0 {
         TINT_T[e] -= 1;
         if TINT_T[e] > 0 {
-            let c = Vector4f { x: 0.2, y: 0.5, z: 1.0, w: 0.6 };
+            let c = if TINT_RED[e] { Vector4f { x: 1.0, y: 0.15, z: 0.1, w: 0.6 } } else { Vector4f { x: 0.2, y: 0.5, z: 1.0, w: 0.6 } };
             ColorBlendModule::set_main_color(fighter.module_accessor, &c, &c, 1.0, 1.0, 10, true);
         } else {
             ColorBlendModule::cancel_main_color(fighter.module_accessor, 0);
@@ -1401,7 +1410,17 @@ unsafe fn update_bombs(fighter: &mut L2CFighterCommon, e: usize) {
 
 /// 上B は、忍術の技の種類とは別に、出した瞬間に透明にする
 unsafe fn check_special_hi(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32) {
+    // 上Bを出した瞬間から、少しの間だけ見張る
     if NINJUTSU_T[e] > 0 && PEND_T[e] == 0 && NINJ_CD[e] == 0 && st == *FIGHTER_STATUS_KIND_SPECIAL_HI && PREV_ST[e] != *FIGHTER_STATUS_KIND_SPECIAL_HI {
+        UPB_WATCH[e] = UPB_DOWN_WINDOW;
+    }
+    if UPB_WATCH[e] <= 0 {
+        return;
+    }
+    UPB_WATCH[e] -= 1;
+    // その間に左スティックを下に倒したら、忍術を使って透明になる（倒さなければ、ふつうの上B）
+    if NINJUTSU_T[e] > 0 && ControlModule::get_stick_y(boma) < -0.5 {
+        UPB_WATCH[e] = 0;
         use_stock(boma, e);
         if INVIS_T[e] == 0 {
             // 名前表示の今の状態を覚えておく（透明が終わったら戻す）
@@ -3179,7 +3198,7 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                 SH_X[s] = nx;
                 SH_Y[s] = ny;
                 if SH_T[s] % 3 == 0 {
-                    remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, 14.0, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
+                    remote_attack(fighter, e, nx, ny, SPIRAL_DAMAGE, 361, 0, 25, SPIRAL_SIZE, 0, "collision_attr_cutup", *COLLISION_SOUND_ATTR_CUTUP);
                 }
             }
             SH_BOOMER => {
