@@ -17,7 +17,7 @@
 //!   空下  : 動き全体が0.5倍速。斬撃に合わせて4本（下向きに並べる）
 //!
 //! そのほか:
-//!   CPUが使うときだけ: 空中で何もしていないとき、近くの攻撃に85%で空中回避 / 30秒に1回くらい、地上で上スマ
+//!   CPUが使うときだけ: 空中で何もしていないとき、近くの攻撃に85%で空中回避 / 地上では85%でジャストシールド / 30秒に1回くらい、地上で上スマ
 //!   ふっとばされやすさ: 0.5倍
 //!   シールドを張る・解除する速さ: 3倍 / 回避の後隙を少し短く
 //!   空上: 4本。しばらくして止まり、近くの敵を狙って飛ぶ（自分より上に敵がいると出ない）
@@ -119,9 +119,11 @@ const SIDEB_PULL_RANGE: f32 = 60.0;
 const SIDEB_PULL: f32 = 0.6;
 
 /// CPUが使うときだけの動き
-/// 空中で何もしていないとき、近くの敵が攻撃判定を出したら、この確率で空中回避する
+/// 空中で何もしていないとき、近くの敵が攻撃を始めたら、この確率で空中回避する
 const CPU_AIR_DODGE_CHANCE: f32 = 0.85;
-const CPU_THREAT_RANGE: f32 = 40.0; // この距離より近い敵の攻撃に反応する
+/// 地上で何もしていないとき、近くの敵の攻撃判定が出たら、この確率でジャストシールドする
+const CPU_PARRY_CHANCE: f32 = 0.85;
+const CPU_THREAT_RANGE: f32 = 50.0; // この距離より近い敵の攻撃に反応する
 const CPU_DODGE_COOLDOWN: i32 = 30; // 一度反応したら、しばらく次の反応をしない
 /// だいたいこのフレームに1回、「上スマをする合図」を出す（1800 = 30秒）。合図の瞬間に地上で何もしていなければ上スマ（それ以外のときは合図を捨てる）
 const CPU_USMASH_EVERY: f32 = 1800.0;
@@ -222,6 +224,7 @@ static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut STALL_Y: [f32; 8] = [0.0; 8];
 static mut RAND_STATE: u32 = 0x1234_5678;
 static mut CPU_THREAT_PREV: [bool; 8] = [false; 8];
+static mut CPU_HITBOX_PREV: [bool; 8] = [false; 8];
 static mut CPU_DODGE_COOL: [i32; 8] = [0; 8];
 static mut NB_T: [i32; 8] = [0; 8];
 static mut PREV_MOTION: [u64; 8] = [0; 8];
@@ -564,8 +567,35 @@ unsafe fn is_cpu(e: usize) -> bool {
     !info.is_null() && FighterInformation::is_operation_cpu(info)
 }
 
-/// 近くの敵が攻撃判定を出しているか
-unsafe fn threat_near(e: usize, x: f32, y: f32) -> bool {
+/// 敵が攻撃の動きを始めているか（攻撃判定が出る前から分かる。スマッシュの溜め中は除く）
+unsafe fn in_attack_motion(t: *mut app::BattleObjectModuleAccessor) -> bool {
+    let st = StatusModule::status_kind(t);
+    [
+        *FIGHTER_STATUS_KIND_ATTACK,
+        *FIGHTER_STATUS_KIND_ATTACK_100,
+        *FIGHTER_STATUS_KIND_ATTACK_DASH,
+        *FIGHTER_STATUS_KIND_ATTACK_S3,
+        *FIGHTER_STATUS_KIND_ATTACK_HI3,
+        *FIGHTER_STATUS_KIND_ATTACK_LW3,
+        *FIGHTER_STATUS_KIND_ATTACK_S4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_S4,
+        *FIGHTER_STATUS_KIND_ATTACK_HI4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_HI4,
+        *FIGHTER_STATUS_KIND_ATTACK_LW4_START,
+        *FIGHTER_STATUS_KIND_ATTACK_LW4,
+        *FIGHTER_STATUS_KIND_ATTACK_AIR,
+        *FIGHTER_STATUS_KIND_SPECIAL_N,
+        *FIGHTER_STATUS_KIND_SPECIAL_S,
+        *FIGHTER_STATUS_KIND_SPECIAL_HI,
+        *FIGHTER_STATUS_KIND_SPECIAL_LW,
+    ]
+    .contains(&st)
+}
+
+/// 近くの敵の様子: (攻撃を始めている, 攻撃判定が出ている)
+unsafe fn threat_near(e: usize, x: f32, y: f32) -> (bool, bool) {
+    let mut motion = false;
+    let mut hitbox = false;
     for i in 0..fighter_count() {
         if let Some(tb) = fighter_at(i) {
             if !is_enemy(e, i, tb) {
@@ -576,14 +606,17 @@ unsafe fn threat_near(e: usize, x: f32, y: f32) -> bool {
             if dx * dx + dy * dy > CPU_THREAT_RANGE * CPU_THREAT_RANGE {
                 continue;
             }
+            if in_attack_motion(tb) {
+                motion = true;
+            }
             for id in 0..8 {
                 if AttackModule::is_attack(tb, id, false) {
-                    return true;
+                    hitbox = true;
                 }
             }
         }
     }
-    false
+    (motion, hitbox)
 }
 
 /// CPUが使うときだけの動き（空中回避の反応・ときどき上スマ）
@@ -594,16 +627,18 @@ unsafe fn cpu_brain(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i3
     let in_air = StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR;
 
     // 空中で何もしていないとき、攻撃に反応して空中回避
+    // （攻撃判定が出るのを待たず、敵が攻撃の動きを始めた時点で反応するので、回避が早く始まる）
     if CPU_DODGE_COOL[e] > 0 {
         CPU_DODGE_COOL[e] -= 1;
     }
-    let threat = threat_near(e, x, y);
+    let (motion, hitbox) = threat_near(e, x, y);
+    let threat = motion || hitbox;
     let air_idle = in_air
         && (st == *FIGHTER_STATUS_KIND_FALL
             || st == *FIGHTER_STATUS_KIND_FALL_AERIAL
             || st == *FIGHTER_STATUS_KIND_JUMP
             || st == *FIGHTER_STATUS_KIND_JUMP_AERIAL);
-    // 攻撃が「出始めた瞬間」に1回だけ、確率で決める（毎フレーム決めると、ほぼ100%になってしまうため）
+    // 攻撃が「始まった瞬間」に1回だけ、確率で決める（毎フレーム決めると、ほぼ100%になってしまうため）
     if threat && !CPU_THREAT_PREV[e] && air_idle && CPU_DODGE_COOL[e] <= 0 {
         if rand01() < CPU_AIR_DODGE_CHANCE {
             StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_ESCAPE_AIR, true);
@@ -611,6 +646,26 @@ unsafe fn cpu_brain(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i3
         }
     }
     CPU_THREAT_PREV[e] = threat;
+
+    // 地上で何もしていないとき、攻撃判定が出た瞬間にシールドを張る
+    // （張り始めの数フレームがジャストシールドになるので、当たる直前に張るため「判定が出た瞬間」で反応する）
+    let ground_idle_now = !in_air
+        && (st == *FIGHTER_STATUS_KIND_WAIT
+            || st == *FIGHTER_STATUS_KIND_WALK
+            || st == *FIGHTER_STATUS_KIND_DASH
+            || st == *FIGHTER_STATUS_KIND_RUN
+            || st == *FIGHTER_STATUS_KIND_TURN
+            || st == *FIGHTER_STATUS_KIND_TURN_DASH
+            || st == *FIGHTER_STATUS_KIND_TURN_RUN
+            || st == *FIGHTER_STATUS_KIND_SQUAT_WAIT
+            || st == *FIGHTER_STATUS_KIND_LANDING);
+    if hitbox && !CPU_HITBOX_PREV[e] && ground_idle_now && CPU_DODGE_COOL[e] <= 0 {
+        if rand01() < CPU_PARRY_CHANCE {
+            StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_GUARD_ON, true);
+            CPU_DODGE_COOL[e] = CPU_DODGE_COOLDOWN;
+        }
+    }
+    CPU_HITBOX_PREV[e] = hitbox;
 
     // ときどき「上スマをする合図」。合図の瞬間に地上で何もしていなければ上スマ、そうでなければ合図はなかったことにする
     if rand01() < 1.0 / CPU_USMASH_EVERY && !in_air {
