@@ -17,6 +17,9 @@
 //!
 //! そのほか:
 //!   ふっとばされやすさ: 0.5倍
+//!   シールドを張る・解除する速さ: 3倍 / 回避の後隙を少し短く
+//!   空上: 4本。しばらくして止まり、近くの敵を狙って飛ぶ（自分より上に敵がいると出ない）
+//!   弱連打の締め: 三日月の斬撃を飛ばす
 //!   下B（ディメンジョンマント）: 動き全体が2倍速
 //!   空中で横に動く速さ: 1.3倍
 //!   空N・空前・空下・空上の間: 落ちない（空中で止まる）
@@ -71,6 +74,43 @@ const SWORD_DAMAGE: f32 = 5.0;
 const SWORD_KBG: i32 = 45;
 const SWORD_BKB: i32 = 30;
 
+/// シールドを張る・解除する動きの速さ
+const GUARD_RATE: f32 = 3.0;
+/// 回避: このフレームを過ぎたら、次の行動ができる（後隙を少し減らす）
+const DODGE_CANCEL_SPOT: f32 = 22.0; // その場回避
+const DODGE_CANCEL_ROLL: f32 = 22.0; // 前後の回避
+const DODGE_CANCEL_AIR: f32 = 36.0; // 空中回避
+
+/// 空上の剣: 飛んでから止まるまで・止まっている時間・狙って飛ぶ速さ
+const UAIR_FLY_BEFORE_STOP: i32 = 20;
+const UAIR_HOVER: i32 = 30;
+const UAIR_HOME_SPEED: f32 = 3.0;
+const UAIR_HOME_FLY: i32 = 60;
+/// 空上: 自分より上（この高さ以上、この横の範囲内）に敵がいたら、剣を出さない
+const UAIR_BLOCK_HEIGHT: f32 = 15.0;
+const UAIR_BLOCK_WIDTH: f32 = 60.0;
+
+/// 弱連打の締めの斬撃（溜めなし横スマと同じ強さ）
+const CRESCENT_DELAY: i32 = 3;
+const CRESCENT_SPEED: f32 = 3.5;
+const CRESCENT_LIFE: i32 = 35;
+const CRESCENT_DAMAGE: f32 = 16.0;
+const CRESCENT_KBG: i32 = 108;
+const CRESCENT_BKB: i32 = 30;
+const CRESCENT_RANGE: f32 = 13.0;
+/// 斬撃の見た目の候補（見比べモード）。弱連打の締めのたびに次の候補へ。頭の上の光の数 = 番号
+/// (エフェクトの名前, 向き x, 向き z, 何フレーム再生してから止めるか, 大きさ)
+const CRESCENT_CANDIDATES: [(&str, f32, f32, i32, f32); 6] = [
+    ("sys_attack_arc", 0.0, 0.0, 3, 1.4),          // 1: 共通の三日月の軌跡（そのまま）
+    ("sys_attack_arc", 90.0, 0.0, 3, 1.4),         // 2: 同じものを立てた向き
+    ("sys_attack_arc_b", 0.0, 0.0, 3, 1.4),        // 3: 共通の三日月の軌跡（別の形）
+    ("metaknight_smash_trace", 0.0, 0.0, 4, 1.2),  // 4: 横スマの軌跡
+    ("metaknight_s3_trace", 0.0, 0.0, 4, 1.4),     // 5: 横強の軌跡
+    ("metaknight_win1_trace", 0.0, 0.0, 4, 1.2),   // 6: 勝利ポーズの軌跡
+];
+const CRESCENT_COMPARE_MODE: bool = true;
+const CRESCENT_PICK: usize = 0;
+
 /// ふっとばされやすさ（0.5 = ふっとぶ強さが半分）
 const KNOCKBACK_TAKEN_MUL: f32 = 0.5;
 /// 空下の動きの速さ
@@ -109,6 +149,20 @@ static mut SW_EFF: [[u32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 static mut SW_AGE: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // エフェクトを出してから何フレームたったか
 static mut SW_CAND: [[usize; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // その剣の見た目の候補
 static mut CAND_NOW: [usize; 8] = [0; 8];
+static mut SW_HOME: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // 0 = ふつう, 1 = あとで止まって狙う, 2 = 狙って飛んでいる
+static mut SW_EXTRA: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // のびた寿命
+
+// 弱連打の締めの斬撃
+static mut CR_ON: [bool; 8] = [false; 8];
+static mut CR_WAIT: [i32; 8] = [0; 8];
+static mut CR_T: [i32; 8] = [0; 8];
+static mut CR_X: [f32; 8] = [0.0; 8];
+static mut CR_Y: [f32; 8] = [0.0; 8];
+static mut CR_LR: [f32; 8] = [1.0; 8];
+static mut CR_EFF: [u32; 8] = [0; 8];
+static mut CR_AGE: [i32; 8] = [0; 8];
+static mut CR_CAND: [usize; 8] = [0; 8];
+static mut CR_STARTED: [bool; 8] = [false; 8];
 static mut CAND_STARTED: [bool; 8] = [false; 8];
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
@@ -246,7 +300,7 @@ unsafe fn clear_remote_attacks(boma: *mut app::BattleObjectModuleAccessor, e: us
 }
 
 /// 光の剣を1本予約する（order 番目に現れる。ang = 世界での向き、度）
-unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) {
+unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) -> usize {
     // 空きがなければ、一番長く飛んでいる剣を消して入れかえる
     let k = match SW_ON[e].iter().position(|&on| !on) {
         Some(k) => k,
@@ -275,6 +329,9 @@ unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) {
     SW_BOUNCED[e][k] = false;
     SW_EFF[e][k] = 0;
     SW_CAND[e][k] = if SWORD_COMPARE_MODE { CAND_NOW[e] } else { SWORD_PICK };
+    SW_HOME[e][k] = 0;
+    SW_EXTRA[e][k] = 0;
+    k
 }
 
 unsafe fn kill_sword(boma: *mut app::BattleObjectModuleAccessor, e: usize, k: usize) {
@@ -312,6 +369,27 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
         }
         SW_T[e][k] += 1;
         let t = SW_T[e][k];
+
+        // 空上の剣: しばらく飛んだら止まり、そのあと一番近い敵を狙って飛ぶ
+        if SW_HOME[e][k] == 1 {
+            if t == SWORD_HOLD + UAIR_FLY_BEFORE_STOP {
+                SW_VX[e][k] = 0.0;
+                SW_VY[e][k] = 0.0;
+                SW_EXTRA[e][k] = UAIR_HOVER + UAIR_HOME_FLY;
+                flash(boma, SW_X[e][k], SW_Y[e][k], 0.3);
+            } else if t == SWORD_HOLD + UAIR_FLY_BEFORE_STOP + UAIR_HOVER {
+                let (sx, sy) = (SW_X[e][k], SW_Y[e][k]);
+                let ang = match nearest_enemy_pos(e, sx, sy) {
+                    Some((tx, ty)) => (ty - sy).atan2(tx - sx).to_degrees(),
+                    None => -90.0,
+                };
+                SW_ANG[e][k] = ang;
+                SW_VX[e][k] = ang.to_radians().cos() * UAIR_HOME_SPEED;
+                SW_VY[e][k] = ang.to_radians().sin() * UAIR_HOME_SPEED;
+                SW_HOME[e][k] = 2;
+                flash(boma, sx, sy, 0.4);
+            }
+        }
 
         if t > SWORD_HOLD {
             // 地形にぶつかったら、1回だけ跳ね返る
@@ -389,9 +467,100 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
             SW_AGE[e][k] += 1;
         }
 
-        if t > SWORD_HOLD + SWORD_FLY {
+        if t > SWORD_HOLD + SWORD_FLY + SW_EXTRA[e][k] {
             kill_sword(boma, e, k);
         }
+    }
+}
+
+/// 自分より上（横の範囲内）に敵がいるか
+unsafe fn enemy_above(e: usize, x: f32, y: f32) -> bool {
+    for i in 0..fighter_count() {
+        if let Some(tb) = fighter_at(i) {
+            if !is_enemy(e, i, tb) {
+                continue;
+            }
+            let tx = PostureModule::pos_x(tb);
+            let ty = PostureModule::pos_y(tb);
+            if ty > y + UAIR_BLOCK_HEIGHT && (tx - x).abs() < UAIR_BLOCK_WIDTH {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+unsafe fn crescent_effect(boma: *mut app::BattleObjectModuleAccessor, e: usize) -> u32 {
+    let (name, rx, rz, _, scale) = CRESCENT_CANDIDATES[CR_CAND[e]];
+    let pos = Vector3f { x: CR_X[e], y: CR_Y[e], z: 0.0 };
+    let ry = if CR_LR[e] > 0.0 { 0.0 } else { 180.0 };
+    let rot = Vector3f { x: rx, y: ry, z: rz };
+    EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32
+}
+
+unsafe fn kill_crescent(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    CR_ON[e] = false;
+    if CR_EFF[e] != 0 {
+        EffectModule::kill(boma, CR_EFF[e], false, false);
+        CR_EFF[e] = 0;
+    }
+}
+
+/// 弱連打の締めの斬撃を動かす
+unsafe fn update_crescent(fighter: &mut L2CFighterCommon, e: usize) {
+    let boma = fighter.module_accessor;
+    if !CR_ON[e] {
+        return;
+    }
+    if CR_WAIT[e] > 0 {
+        CR_WAIT[e] -= 1;
+        if CR_WAIT[e] > 0 {
+            return;
+        }
+        // 出す瞬間の位置（メタナイトの目の前）
+        CR_LR[e] = PostureModule::lr(boma);
+        CR_X[e] = PostureModule::pos_x(boma) + CR_LR[e] * 12.0;
+        CR_Y[e] = PostureModule::pos_y(boma) + 8.0;
+        CR_EFF[e] = crescent_effect(boma, e);
+        CR_AGE[e] = 0;
+    }
+    CR_T[e] += 1;
+    CR_X[e] += CR_LR[e] * CRESCENT_SPEED;
+    // 壁に当たったら消える
+    if wall_hit(boma, CR_X[e], CR_Y[e], CR_LR[e] * CRESCENT_SPEED, 0.0) || CR_T[e] > CRESCENT_LIFE {
+        kill_crescent(boma, e);
+        return;
+    }
+    // 敵に触れたら当てて消える（シールドには普通に当たる）
+    for i in 0..fighter_count() {
+        let tb = match fighter_at(i) {
+            Some(tb) => tb,
+            None => continue,
+        };
+        if !is_enemy(e, i, tb) {
+            continue;
+        }
+        let tx = PostureModule::pos_x(tb);
+        let ty = PostureModule::pos_y(tb) + 8.0;
+        let (dx, dy) = (tx - CR_X[e], ty - CR_Y[e]);
+        if dx * dx + dy * dy <= CRESCENT_RANGE * CRESCENT_RANGE {
+            remote_attack(fighter, e, tx, ty, CRESCENT_DAMAGE, 361, CRESCENT_KBG, CRESCENT_BKB, 10.0);
+            flash(boma, CR_X[e], CR_Y[e], 0.6);
+            kill_crescent(boma, e);
+            return;
+        }
+    }
+    let mut h = CR_EFF[e];
+    if h == 0 || !EffectModule::is_exist_effect(boma, h) {
+        h = crescent_effect(boma, e);
+        CR_EFF[e] = h;
+        CR_AGE[e] = 0;
+    }
+    if h != 0 {
+        EffectModule::set_pos(boma, h, &Vector3f { x: CR_X[e], y: CR_Y[e], z: 0.0 });
+        let rate = if CR_AGE[e] >= CRESCENT_CANDIDATES[CR_CAND[e]].3 { 0.0 } else { 1.0 };
+        EffectModule::set_rate(boma, h, rate);
+        CR_AGE[e] += 1;
     }
 }
 
@@ -439,6 +608,11 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ENTRY {
         CAND_NOW[e] = 0;
         CAND_STARTED[e] = false;
+        CR_CAND[e] = 0;
+        CR_STARTED[e] = false;
+    }
+    if (st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY) && CR_ON[e] {
+        kill_crescent(boma, e);
     }
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
         for k in 0..MAX_SWORDS {
@@ -514,12 +688,20 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
             for (n, d) in [280.0f32, 260.0].iter().enumerate() {
                 queue_sword(e, x - lr * 14.0, cy, world_angle(*d, lr), n as i32);
             }
+        } else if m == hash40("attack_air_hi") {
+            // 空上: 上スマと同じ形で4本。自分より上に敵がいるときは出さない
+            if !enemy_above(e, x, y) {
+                for (n, d) in [7.0f32, -7.0, 21.0, -21.0].iter().enumerate() {
+                    let k = queue_sword(e, x, y + 20.0, world_angle(*d, lr), n as i32);
+                    SW_HOME[e][k] = 1;
+                }
+            }
         } else if m == hash40("attack_air_lw") {
             // 空下: 斬撃に合わせて、下向きに4本並べる
             // 後ろ側に出す剣ほど後ろ下へ、前側ほど前下へ向けて、広がるように
             for (n, d) in [215.0f32, 195.0, 165.0, 145.0].iter().enumerate() {
                 let ox = lr * (n as f32 - 1.5) * 6.0;
-                queue_sword(e, x + ox, y - 4.0, world_angle(*d, lr), n as i32);
+                queue_sword(e, x + ox, y + 6.0, world_angle(*d, lr), n as i32);
             }
         }
     }
@@ -590,7 +772,47 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         flash(boma, x, y + 8.0, 0.8);
     }
 
+    // シールドを張る・解除する動きを速く
+    if st == *FIGHTER_STATUS_KIND_GUARD_ON || st == *FIGHTER_STATUS_KIND_GUARD_OFF {
+        MotionModule::set_rate(boma, GUARD_RATE);
+    }
+    // 回避の後隙を少し減らす
+    let dodge_cancel = if st == *FIGHTER_STATUS_KIND_ESCAPE {
+        DODGE_CANCEL_SPOT
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE_F || st == *FIGHTER_STATUS_KIND_ESCAPE_B {
+        DODGE_CANCEL_ROLL
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR {
+        DODGE_CANCEL_AIR
+    } else {
+        -1.0
+    };
+    if dodge_cancel > 0.0 && MotionModule::frame(boma) >= dodge_cancel {
+        CancelModule::enable_cancel(boma);
+    }
+    // 弱連打の締め: 三日月の斬撃を飛ばす
+    if m == hash40("attack_100_end") && new_motion {
+        if CR_ON[e] {
+            kill_crescent(boma, e);
+        }
+        if CRESCENT_COMPARE_MODE {
+            if CR_STARTED[e] {
+                CR_CAND[e] = (CR_CAND[e] + 1) % CRESCENT_CANDIDATES.len();
+            }
+            CR_STARTED[e] = true;
+            for n in 0..=CR_CAND[e] {
+                flash(boma, x, y + 26.0 + n as f32 * 5.0, 0.3);
+            }
+        } else {
+            CR_CAND[e] = CRESCENT_PICK;
+        }
+        CR_ON[e] = true;
+        CR_WAIT[e] = CRESCENT_DELAY;
+        CR_T[e] = 0;
+        CR_EFF[e] = 0;
+    }
+
     update_swords(fighter, e);
+    update_crescent(fighter, e);
 }
 
 /// つかみ攻撃。7番目のカラーだけ、ヒットの見た目を魔法属性にする（ダメージなどは同じ）
