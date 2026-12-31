@@ -39,6 +39,7 @@
 //     上アピール: 丸太を4本、敵の上から落とす
 //     横アピール: 一番遠い敵の頭上から、こどもリンクの爆弾を落とす
 //     回避    : 忍術がたまっている間は、速く動いて後隙なし（忍術は使わない）
+//     下回避  : みがわり人形を出す（自動で敵を追いかけて攻撃。60秒か、3回殴られると消える）
 //   忍術がたまった瞬間、0.5秒ほど体が青く光る
 
 use smash::app::{self, lua_bind::*, sv_battle_object, utility};
@@ -172,6 +173,16 @@ const SH_ROT_SIGN: f32 = 1.0;
 /// 前投げ: 投げた敵が手から離れてから、泡で止めるまでのフレーム
 const FTHROW_AFTER_RELEASE: i32 = 12;
 
+/// 忍術の下回避: みがわり人形（自動で動く）
+const DOLL_LIFE: i32 = 3600; // 60秒
+const DOLL_HP: i32 = 3; // 3回殴られると消える
+const DOLL_SPEED: f32 = 1.2; // 地面を滑る速さ
+const DOLL_SPIN: f32 = 18.0; // ふだんの回る速さ（度/フレーム）
+const DOLL_DASH_SPEED: f32 = 3.0;
+const DOLL_DAMAGE: f32 = 3.0;
+const DOLL_JUMP: f32 = 3.2; // 跳ねるときの上向きの速さ
+const DOLL_GRAVITY: f32 = 0.2;
+
 /// 下B: 回復する量
 const HEAL_TOTAL: f32 = 25.0;
 /// 回復の音の名前の候補
@@ -247,6 +258,22 @@ const M_DTILT: i32 = 19;
 const M_FTHROW: i32 = 20;
 const M_UTAUNT: i32 = 21;
 const M_STAUNT: i32 = 22;
+const M_SPOTDODGE: i32 = 23;
+// みがわり人形（ゲッコウガごとに1体）
+const DOLL_CHASE: i32 = 0;
+const DOLL_WINDUP: i32 = 1;
+const DOLL_DASH: i32 = 2;
+const DOLL_HURT: i32 = 3;
+static mut DOLL_ID: [u32; 8] = [0; 8];
+static mut DOLL_AGE: [i32; 8] = [0; 8];
+static mut DOLL_HPV: [i32; 8] = [0; 8];
+static mut DOLL_MODE: [i32; 8] = [0; 8];
+static mut DOLL_T: [i32; 8] = [0; 8];
+static mut DOLL_DIR: [f32; 8] = [1.0; 8];
+static mut DOLL_VY: [f32; 8] = [0.0; 8];
+static mut DOLL_AIR: [bool; 8] = [false; 8];
+static mut DOLL_ROT: [f32; 8] = [0.0; 8];
+static mut DOLL_SETX: [f32; 8] = [0.0; 8]; // 前のフレームに置いた位置（殴られて動いたか調べる）
 static mut HEAL_WAIT: [i32; 8] = [0; 8];
 static mut TINT_T: [i32; 8] = [0; 8];
 static mut DASH_DIST: [f32; 8] = [0.0; 8];
@@ -605,6 +632,8 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_UTAUNT
     } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_s_l") || m == hash40("appeal_s_r")) {
         M_STAUNT
+    } else if st == *FIGHTER_STATUS_KIND_ESCAPE {
+        M_SPOTDODGE
     } else if st == *FIGHTER_STATUS_KIND_ATTACK_HI4_START || st == *FIGHTER_STATUS_KIND_ATTACK_HI4_HOLD {
         M_USMASH
     } else if st == *FIGHTER_STATUS_KIND_SPECIAL_LW {
@@ -750,6 +779,8 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
 
     // 上アピールの丸太・横アピールの爆弾
     update_drops(fighter, e);
+    // みがわり人形
+    update_doll(fighter, e);
 
     // 忍術がたまった瞬間の、青い光
     if TINT_T[e] > 0 {
@@ -899,6 +930,8 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
         LOG_T[e] = 6;
     } else if kind == M_STAUNT {
         YLB_T[e] = 8;
+    } else if kind == M_SPOTDODGE {
+        spawn_doll(boma, e);
     } else if kind == M_UTHROW {
         UTHROW_T[e] = 16;
         UTHROW_TGT[e] = grabbed_enemy(boma, e);
@@ -1330,6 +1363,7 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         BUB_LEFT[e] = 0;
         TINT_T[e] = 0;
         HEAL_WAIT[e] = 0;
+        DOLL_ID[e] = 0;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
@@ -1453,8 +1487,7 @@ unsafe fn drop_item_at(boma: *mut app::BattleObjectModuleAccessor, e: usize, kin
     }
     PostureModule::set_pos(ib, &Vector3f { x, y, z: 0.0 });
     KineticModule::clear_speed_all(ib);
-    // 拾えないようにする
-    AreaModule::enable_area(ib, *ITEM_AREA_KIND_PICKUP, false, -1);
+    // （拾えないようにする処理は、丸太でゲームが落ちたので使わない）
     FI_ID[e][slot] = id;
     FI_KIND[e][slot] = kind;
     FI_AGE[e][slot] = 0;
@@ -1572,6 +1605,201 @@ unsafe fn update_drops(fighter: &mut L2CFighterCommon, e: usize) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------
+// 忍術の下回避: みがわり人形
+// ---------------------------------------------------------------
+unsafe fn remove_doll(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    let id = DOLL_ID[e];
+    DOLL_ID[e] = 0;
+    if id != 0 && sv_battle_object::is_active(id) {
+        let ib = sv_battle_object::module_accessor(id);
+        if !ib.is_null() {
+            effect_at(boma, "sys_dash_smoke", PostureModule::pos_x(ib), PostureModule::pos_y(ib) + 4.0, 1.5, None);
+            effect_at(boma, "sys_smash_flash", PostureModule::pos_x(ib), PostureModule::pos_y(ib) + 6.0, 0.8, None);
+        }
+        if !ITEM_MANAGER.is_null() {
+            ItemManager::remove_item_from_id(ITEM_MANAGER, id);
+        }
+    }
+}
+
+unsafe fn spawn_doll(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    if DOLL_ID[e] != 0 {
+        remove_doll(boma, e);
+    }
+    if ItemModule::is_have_item(boma, 0) {
+        return;
+    }
+    ItemModule::have_item(boma, app::ItemKind(*ITEM_KIND_DOLL), 0, 0, false, false);
+    if !ItemModule::is_have_item(boma, 0) {
+        return;
+    }
+    let id = ItemModule::get_have_item_id(boma, 0) as u32;
+    ItemModule::drop_item(boma, 0.0, 0.0, 0);
+    if ItemModule::is_have_item(boma, 0) {
+        ItemModule::eject_have_item(boma, 0, false, false);
+    }
+    if id == 0 || !sv_battle_object::is_active(id) {
+        return;
+    }
+    let ib = sv_battle_object::module_accessor(id);
+    if ib.is_null() {
+        return;
+    }
+    let lr = PostureModule::lr(boma);
+    let x = PostureModule::pos_x(boma) + lr * 10.0;
+    let y = PostureModule::pos_y(boma) + 2.0;
+    PostureModule::set_pos(ib, &Vector3f { x, y, z: 0.0 });
+    KineticModule::clear_speed_all(ib);
+    DOLL_ID[e] = id;
+    DOLL_AGE[e] = 0;
+    DOLL_HPV[e] = DOLL_HP;
+    DOLL_MODE[e] = DOLL_CHASE;
+    DOLL_T[e] = 0;
+    DOLL_DIR[e] = lr;
+    DOLL_VY[e] = 0.0;
+    DOLL_AIR[e] = false;
+    DOLL_SETX[e] = x;
+    effect_at(boma, "sys_dash_smoke", x, y + 4.0, 1.5, None);
+}
+
+/// 人形の足元（下 len の範囲）に地面があるか
+unsafe fn ground_below(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, len: f32) -> bool {
+    let from = Vector2f { x, y: y + 2.0 };
+    let dir = Vector2f { x: 0.0, y: -len };
+    (GroundModule::ray_check(boma, &from, &dir, true) as u64) != 0
+}
+
+unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
+    let boma = fighter.module_accessor;
+    let id = DOLL_ID[e];
+    if id == 0 {
+        return;
+    }
+    if !sv_battle_object::is_active(id) {
+        DOLL_ID[e] = 0;
+        return;
+    }
+    let ib = sv_battle_object::module_accessor(id);
+    if ib.is_null() {
+        DOLL_ID[e] = 0;
+        return;
+    }
+    DOLL_AGE[e] += 1;
+    if DOLL_AGE[e] >= DOLL_LIFE {
+        remove_doll(boma, e);
+        return;
+    }
+    let x = PostureModule::pos_x(ib);
+    let y = PostureModule::pos_y(ib);
+
+    // 殴られた: こちらが置いた場所から大きくずれていたら、吹っ飛ばされたとみなす
+    if DOLL_MODE[e] != DOLL_HURT && DOLL_AGE[e] > 2 && (x - DOLL_SETX[e]).abs() > 4.0 {
+        DOLL_HPV[e] -= 1;
+        effect_at(boma, "sys_hit_normal_s", x, y + 6.0, 1.0, None);
+        if DOLL_HPV[e] <= 0 {
+            remove_doll(boma, e);
+            return;
+        }
+        DOLL_MODE[e] = DOLL_HURT;
+        DOLL_T[e] = 30;
+    }
+
+    // 目標: 一番近い敵
+    let target = nearest_enemy(boma, e, x, y + 6.0, 1000.0);
+    let tpos = body_pos(target);
+    let mut dx = 0.0;
+    match DOLL_MODE[e] {
+        DOLL_HURT => {
+            // 吹っ飛んでいる間は、ゲームにまかせる
+            DOLL_T[e] -= 1;
+            if DOLL_T[e] <= 0 {
+                DOLL_MODE[e] = DOLL_CHASE;
+            }
+            DOLL_SETX[e] = x;
+            DOLL_ROT[e] += DOLL_SPIN;
+            PostureModule::set_rot(ib, &Vector3f { x: 0.0, y: DOLL_ROT[e], z: 0.0 }, 0);
+            return;
+        }
+        DOLL_CHASE => {
+            if let Some((tx, ty)) = tpos {
+                DOLL_DIR[e] = if tx >= x { 1.0 } else { -1.0 };
+                let ddx = tx - x;
+                let ddy = ty - (y + 6.0);
+                if ddx * ddx + ddy * ddy < 16.0 * 16.0 {
+                    // 敵に触れた: さらにクルクル回ってから突撃
+                    DOLL_MODE[e] = DOLL_WINDUP;
+                    DOLL_T[e] = 20;
+                } else {
+                    dx = DOLL_DIR[e] * DOLL_SPEED;
+                }
+            }
+            DOLL_ROT[e] += DOLL_SPIN;
+        }
+        DOLL_WINDUP => {
+            DOLL_ROT[e] += DOLL_SPIN * 3.0;
+            DOLL_T[e] -= 1;
+            if DOLL_T[e] <= 0 {
+                DOLL_MODE[e] = DOLL_DASH;
+                DOLL_T[e] = 24;
+                if let Some((tx, _)) = tpos {
+                    DOLL_DIR[e] = if tx >= x { 1.0 } else { -1.0 };
+                }
+            }
+        }
+        _ => {
+            // 突撃
+            DOLL_ROT[e] += DOLL_SPIN * 3.0;
+            dx = DOLL_DIR[e] * DOLL_DASH_SPEED;
+            if DOLL_T[e] % 6 == 0 {
+                remote_attack(fighter, e, x, y + 6.0, DOLL_DAMAGE, 361, 40, 30, 8.0, 0, "collision_attr_normal", *COLLISION_SOUND_ATTR_PUNCH);
+            }
+            DOLL_T[e] -= 1;
+            if DOLL_T[e] <= 0 {
+                DOLL_MODE[e] = DOLL_CHASE;
+            }
+        }
+    }
+
+    // 段差や谷間は、跳ねて飛び越える
+    let mut nx = x + dx;
+    let mut ny = y;
+    if !DOLL_AIR[e] && dx != 0.0 {
+        let ahead = x + DOLL_DIR[e] * 10.0;
+        let wall = {
+            let from = Vector2f { x, y: y + 4.0 };
+            let dir = Vector2f { x: DOLL_DIR[e] * 10.0, y: 0.0 };
+            (GroundModule::ray_check(boma, &from, &dir, true) as u64) != 0
+        };
+        if wall || !ground_below(boma, ahead, y, 30.0) {
+            DOLL_AIR[e] = true;
+            DOLL_VY[e] = DOLL_JUMP;
+        }
+    }
+    if DOLL_AIR[e] {
+        ny = y + DOLL_VY[e];
+        DOLL_VY[e] -= DOLL_GRAVITY;
+        if DOLL_VY[e] < 0.0 && ground_below(boma, nx, ny, 3.0) {
+            DOLL_AIR[e] = false;
+            DOLL_VY[e] = 0.0;
+        }
+        if DOLL_VY[e] < -4.0 {
+            DOLL_VY[e] = -4.0;
+        }
+    } else if !ground_below(boma, nx, y, 3.0) {
+        // 足元に地面がない（落ちている）
+        DOLL_AIR[e] = true;
+        DOLL_VY[e] = 0.0;
+    }
+    if nx.is_nan() {
+        nx = x;
+    }
+    PostureModule::set_pos(ib, &Vector3f { x: nx, y: ny, z: 0.0 });
+    KineticModule::clear_speed_all(ib);
+    PostureModule::set_rot(ib, &Vector3f { x: 0.0, y: DOLL_ROT[e], z: 0.0 }, 0);
+    DOLL_SETX[e] = nx;
 }
 
 // ---------------------------------------------------------------
@@ -1977,6 +2205,18 @@ unsafe fn place_shuriken(s: usize, wb: *mut app::BattleObjectModuleAccessor) {
 /// 手裏剣自身の処理（ゲームが手裏剣の向きや位置を上書きしたあとに、もう一度こちらの値にする）
 unsafe extern "C" fn shuriken_frame(weapon: &mut L2CWeaponCommon) {
     let wb = weapon.module_accessor;
+    // 忍術の B で投げた手裏剣を、手裏剣の側からも探す（持ち主の側からは見つからないことがあるため）
+    let owner_id = WorkModule::get_int(wb, *WEAPON_INSTANCE_WORK_ID_INT_LINK_OWNER) as u32;
+    if sv_battle_object::is_active(owner_id) && !weapon.battle_object.is_null() {
+        let owner = sv_battle_object::module_accessor(owner_id);
+        if !owner.is_null() {
+            let oe = WorkModule::get_int(owner, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+            if oe >= 0 && oe < 8 && B_WATCH[oe as usize] > 0 {
+                let id = (*weapon.battle_object).battle_object_id;
+                try_register_b(owner, oe as usize, id);
+            }
+        }
+    }
     for s in 0..MAX_SH {
         if SH_ID[s] == 0 || !SH_CONTROL[s] || SH_VIRTUAL[s] {
             continue;
@@ -2062,41 +2302,47 @@ unsafe fn watch_b(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
         }
     }
     for k in 0..n {
-        let id = ids[k];
-        if id == 0 || is_registered(id) || B_IGNORE[e].contains(&id) {
-            continue;
+        if try_register_b(boma, e, ids[k]) {
+            return;
         }
-        let wb = match shuriken_alive(id) {
-            Some(wb) => wb,
-            None => continue,
-        };
-        let st = StatusModule::status_kind(wb);
-        let x = PostureModule::pos_x(wb);
-        let y = PostureModule::pos_y(wb);
-        let s = match free_slot() {
-            Some(s) => s,
-            None => return,
-        };
-        let holding = st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_START
-            || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_HOLD
-            || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_START
-            || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_NONE;
-        if holding {
-            // まだ手に持っているなら、次のフレームにまた見る
-            continue;
-        }
-        if st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_SHOT {
-            // 最大溜め: 少し飛んだら止まって残り、敵を吸い込む（見つけた印に、青く光る）
-            register(s, e, id, x, y, 0.0, 0.0, PostureModule::scale(wb), LINGER_LIFE, SH_LINGER, FX_TRAP, false);
-            effect_at(boma, "sys_smash_flash", x, y, 1.0, Some((0.3, 0.6, 1.0)));
-        } else {
-            // 溜め途中: 当たった敵を毒にする（飛び方はゲームまかせ。見つけた印に、紫に光る）
-            register(s, e, id, x, y, 0.0, 0.0, 1.0, 300, SH_STRAIGHT, FX_POISON, false);
-            effect_at(boma, "sys_smash_flash", x, y, 1.0, Some((0.7, 0.1, 1.0)));
-        }
-        B_WATCH[e] = 0;
-        return;
     }
+}
+
+/// 忍術の B で投げた手裏剣なら登録する（登録したら true）
+unsafe fn try_register_b(boma: *mut app::BattleObjectModuleAccessor, e: usize, id: u32) -> bool {
+    if B_WATCH[e] <= 0 || id == 0 || is_registered(id) || B_IGNORE[e].contains(&id) {
+        return false;
+    }
+    let wb = match shuriken_alive(id) {
+        Some(wb) => wb,
+        None => return false,
+    };
+    let st = StatusModule::status_kind(wb);
+    let holding = st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_START
+        || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_HOLD
+        || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_START
+        || st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_NONE;
+    if holding {
+        // まだ手に持っているなら、次のフレームにまた見る
+        return false;
+    }
+    let s = match free_slot() {
+        Some(s) => s,
+        None => return false,
+    };
+    let x = PostureModule::pos_x(wb);
+    let y = PostureModule::pos_y(wb);
+    if st == *WEAPON_GEKKOUGA_SHURIKEN_STATUS_KIND_MAX_SHOT {
+        // 最大溜め: 少し飛んだら止まって残り、敵を吸い込む（見つけた印に、青く光る）
+        register(s, e, id, x, y, 0.0, 0.0, PostureModule::scale(wb), LINGER_LIFE, SH_LINGER, FX_TRAP, false);
+        effect_at(boma, "sys_smash_flash", x, y, 1.0, Some((0.3, 0.6, 1.0)));
+    } else {
+        // 溜め途中: 当たった敵を毒にする（飛び方はゲームまかせ。見つけた印に、紫に光る）
+        register(s, e, id, x, y, 0.0, 0.0, 1.0, 300, SH_STRAIGHT, FX_POISON, false);
+        effect_at(boma, "sys_smash_flash", x, y, 1.0, Some((0.7, 0.1, 1.0)));
+    }
+    B_WATCH[e] = 0;
+    true
 }
 
 /// 手裏剣を全部動かす（このゲッコウガが出したものだけ）
