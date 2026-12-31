@@ -44,7 +44,7 @@ const SWORD_EFFECT: &str = "metaknight_lw3_sword";
 const SWORD_SCALE: f32 = 1.3;
 /// エフェクトは、もともと「上向き」に伸びる形なので、飛ぶ向きから90度引いて合わせる（ずれていたらここを変える）
 const SWORD_ROT_OFFSET: f32 = -90.0;
-/// 光が伸びきったところで形を止めるフレーム
+/// エフェクトが出てから、何フレーム分だけ普通に再生してから止めるか（0から数えて、この数だけ進める）
 const SWORD_FREEZE_AT: i32 = 4;
 
 /// 次の剣が現れるまでの間（フレーム）
@@ -93,6 +93,7 @@ static mut SW_ANG: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8]; // 世界で
 static mut SW_T: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 static mut SW_BOUNCED: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
 static mut SW_EFF: [[u32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
+static mut SW_AGE: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // エフェクトを出してから何フレームたったか
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut STALL_Y: [f32; 8] = [0.0; 8];
@@ -269,6 +270,7 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
         }
         if SW_T[e][k] == 0 {
             SW_EFF[e][k] = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
+            SW_AGE[e][k] = 0;
             flash(boma, SW_X[e][k], SW_Y[e][k], 0.4);
         }
         SW_T[e][k] += 1;
@@ -336,13 +338,18 @@ unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
         if h == 0 || !EffectModule::is_exist_effect(boma, h) {
             h = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
             SW_EFF[e][k] = h;
+            SW_AGE[e][k] = 0;
         }
         if h != 0 {
             EffectModule::set_pos(boma, h, &Vector3f { x: SW_X[e][k], y: SW_Y[e][k], z: 0.0 });
             EffectModule::set_rot(boma, h, &Vector3f { x: 0.0, y: 0.0, z: SW_ANG[e][k] + SWORD_ROT_OFFSET });
-            if t >= SWORD_FREEZE_AT {
+            // 出し直したときも、最初から SWORD_FREEZE_AT フレーム分は再生させてから止める
+            if SW_AGE[e][k] >= SWORD_FREEZE_AT {
                 EffectModule::set_rate(boma, h, 0.0);
+            } else {
+                EffectModule::set_rate(boma, h, 1.0);
             }
+            SW_AGE[e][k] += 1;
         }
 
         if t > SWORD_HOLD + SWORD_FLY {
