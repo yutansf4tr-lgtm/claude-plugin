@@ -37,7 +37,7 @@
 //     下強    : 一番近い敵を真上に打ち上げ、2秒間操作できなくする
 //     前投げ  : 少し待ってから、投げた敵を泡で包んで止める（追撃のチャンス）
 //     上アピール: 丸太を4本、敵の上から落とす
-//     横アピール: 一番遠い敵の頭上から、こどもリンクの爆弾を落とす
+//     横アピール: 火遁の術（地面を滑る赤い光。敵が触れるか、もう一度横アピールで火柱。止まったら地雷として残る）
 //     回避    : 忍術がたまっている間は、速く動いて後隙なし（忍術は使わない）
 //     下回避  : みがわり人形を出す（自動で敵を追いかけて攻撃。60秒か、3回殴られると消える）
 //   忍術がたまった瞬間、0.5秒ほど体が青く光る
@@ -165,6 +165,7 @@ const LOG_COUNT: i32 = 4;
 const LOG_GAP: i32 = 8;
 const DROP_HEIGHT: f32 = 70.0;
 const LOG_DAMAGE: f32 = 10.0;
+const LOG_SPIN: f32 = 15.0; // 丸太の回る速さ（度/フレーム）
 /// 横アピール: 爆弾のダメージ・爆発の大きさ
 const YLBOMB_DAMAGE: f32 = 12.0;
 const YLBOMB_SIZE: f32 = 14.0;
@@ -176,12 +177,33 @@ const FTHROW_AFTER_RELEASE: i32 = 12;
 /// 忍術の下回避: みがわり人形（自動で動く）
 const DOLL_LIFE: i32 = 3600; // 60秒
 const DOLL_HP: i32 = 3; // 3回殴られると消える
-const DOLL_SPEED: f32 = 1.2; // 地面を滑る速さ
+const DOLL_SPEED: f32 = 0.6; // 地面を滑る速さ
 const DOLL_SPIN: f32 = 18.0; // ふだんの回る速さ（度/フレーム）
 const DOLL_DASH_SPEED: f32 = 3.0;
 const DOLL_DAMAGE: f32 = 3.0;
 const DOLL_JUMP: f32 = 3.2; // 跳ねるときの上向きの速さ
 const DOLL_GRAVITY: f32 = 0.2;
+const DOLL_WINDUP_FRAMES: i32 = 50; // 突撃する前に回る時間
+const DOLL_LIFT: f32 = 4.0; // 地面からどれだけ浮かせて置くか（埋まって見えないように）
+const DOLL_FLIP_EVERY: i32 = 3; // 何フレームごとに向きを反対にして、回っているように見せるか
+const DOLL_HURT_SPEED: f32 = 1.0; // 人形がこの速さ以上で横に動いていたら、殴られたとみなす
+
+/// 横アピール: 火遁の術
+const FIRE_DELAY: i32 = 20; // 横アピールしてから光が出るまで
+const FIRE_SPEED: f32 = 2.0; // 光が地面を滑る速さ
+const FIRE_TRAVEL: i32 = 90; // 滑る時間（そのあとは地雷として残る）
+const FIRE_MINE_LIFE: i32 = 600; // 地雷として残る時間（10秒）
+const FIRE_LINE_HEIGHT: f32 = 40.0; // 光から上へ伸びる、見えない線の高さ
+const FIRE_LINE_HALF: f32 = 6.0; // 線の太さ（半分）
+const FIRE_FLASH_WAIT: i32 = 15; // ピカッと光ってから火柱が出るまで
+const FIRE_FIRST_DAMAGE: f32 = 18.0;
+const FIRE_MULTI_COUNT: i32 = 5;
+const FIRE_MULTI_EVERY: i32 = 4;
+const FIRE_MULTI_DAMAGE: f32 = 2.0;
+const FIRE_FINAL_DAMAGE: f32 = 4.0;
+const FIRE_PILLAR_SIZE: f32 = 16.0;
+const FIRE_PULL_RANGE: f32 = 45.0; // 火柱が吸い込む範囲
+const FIRE_PULL_POWER: f32 = 1.2;
 
 /// 下B: 回復する量
 const HEAL_TOTAL: f32 = 25.0;
@@ -259,6 +281,20 @@ const M_FTHROW: i32 = 20;
 const M_UTAUNT: i32 = 21;
 const M_STAUNT: i32 = 22;
 const M_SPOTDODGE: i32 = 23;
+// 火遁の術の状態
+const FIRE_NONE: i32 = 0;
+const FIRE_WAIT: i32 = 1; // 光が出るのを待っている
+const FIRE_MOVE: i32 = 2; // 光が地面を滑っている
+const FIRE_MINE: i32 = 3; // 地雷として残っている
+const FIRE_FLASH: i32 = 4; // ピカッと光って、火柱を待っている
+const FIRE_PILLAR: i32 = 5; // 火柱
+static mut FIRE_STATE: [i32; 8] = [0; 8];
+static mut FIRE_T: [i32; 8] = [0; 8];
+static mut FIRE_X: [f32; 8] = [0.0; 8];
+static mut FIRE_Y: [f32; 8] = [0.0; 8];
+static mut FIRE_DIR: [f32; 8] = [1.0; 8];
+static mut FIRE_HITS: [i32; 8] = [0; 8];
+
 // みがわり人形（ゲッコウガごとに1体）
 const DOLL_CHASE: i32 = 0;
 const DOLL_WINDUP: i32 = 1;
@@ -630,7 +666,8 @@ unsafe fn ninjutsu_move(boma: *mut app::BattleObjectModuleAccessor, st: i32) -> 
         M_FTHROW
     } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_hi_l") || m == hash40("appeal_hi_r")) {
         M_UTAUNT
-    } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_s_l") || m == hash40("appeal_s_r")) {
+    } else if st == *FIGHTER_STATUS_KIND_APPEAL && (m == hash40("appeal_s_l") || m == hash40("appeal_s_r")) && FIRE_STATE[e_of(boma)] == FIRE_NONE && MotionModule::frame(boma) < 3.0 {
+        // 火遁の光が出ている間の横アピールは、起爆の合図なので忍術を使わない
         M_STAUNT
     } else if st == *FIGHTER_STATUS_KIND_ESCAPE {
         M_SPOTDODGE
@@ -781,6 +818,8 @@ unsafe fn gekkouga_frame(fighter: &mut L2CFighterCommon, e: usize) {
     update_drops(fighter, e);
     // みがわり人形
     update_doll(fighter, e);
+    // 横アピール: 火遁の術
+    update_fire(fighter, e);
 
     // 忍術がたまった瞬間の、青い光
     if TINT_T[e] > 0 {
@@ -929,7 +968,9 @@ unsafe fn start_move(fighter: &mut L2CFighterCommon, e: usize, kind: i32) {
         LOG_LEFT[e] = LOG_COUNT;
         LOG_T[e] = 6;
     } else if kind == M_STAUNT {
-        YLB_T[e] = 8;
+        FIRE_STATE[e] = FIRE_WAIT;
+        FIRE_T[e] = FIRE_DELAY;
+        FIRE_DIR[e] = PostureModule::lr(boma);
     } else if kind == M_SPOTDODGE {
         spawn_doll(boma, e);
     } else if kind == M_UTHROW {
@@ -1364,6 +1405,7 @@ unsafe extern "C" fn fighter_frame(fighter: &mut L2CFighterCommon) {
         TINT_T[e] = 0;
         HEAL_WAIT[e] = 0;
         DOLL_ID[e] = 0;
+        FIRE_STATE[e] = FIRE_NONE;
         BOMB_T[e] = [0; MAX_BOMBS];
     }
 
@@ -1496,6 +1538,20 @@ unsafe fn drop_item_at(boma: *mut app::BattleObjectModuleAccessor, e: usize, kin
     effect_at(boma, "sys_smash_flash", x, y, 0.8, Some((0.6, 0.8, 1.0)));
 }
 
+/// こどもリンクが試合に出ているか
+unsafe fn younglink_in_match() -> bool {
+    for i in 0..fighter_count() {
+        let tid = app::Fighter::get_id_from_entry_id(i);
+        if sv_battle_object::is_active(tid) {
+            let t = sv_battle_object::module_accessor(tid);
+            if !t.is_null() && utility::get_kind(&mut *t) == *FIGHTER_KIND_YOUNGLINK {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 敵の番号の一覧（場にいる敵だけ）
 unsafe fn enemy_list(boma: *mut app::BattleObjectModuleAccessor, e: usize) -> ([i32; 8], usize) {
     let mut list = [-1; 8];
@@ -1557,7 +1613,10 @@ unsafe fn update_drops(fighter: &mut L2CFighterCommon, e: usize) {
             }
             if let Some((tx, ty)) = body_pos(far) {
                 let x = tx + (rand01() * 2.0 - 1.0) * 15.0;
-                drop_item_at(boma, e, FI_BOMB, *ITEM_KIND_YOUNGLINKBOMB, x, ty + DROP_HEIGHT);
+                // こどもリンクの爆弾は、こどもリンクが試合にいないと出せない（ゲームが止まる）ので、
+                // いないときはボム兵を落とす
+                let kind = if younglink_in_match() { *ITEM_KIND_YOUNGLINKBOMB } else { *ITEM_KIND_BOMBHEI };
+                drop_item_at(boma, e, FI_BOMB, kind, x, ty + DROP_HEIGHT);
             }
         }
     }
@@ -1586,6 +1645,11 @@ unsafe fn update_drops(fighter: &mut L2CFighterCommon, e: usize) {
             FI_STILL[e][k] = 0;
         }
         FI_LASTY[e][k] = y;
+        if FI_KIND[e][k] == FI_LOG && FI_STILL[e][k] == 0 {
+            // 落ちている間、丸太を回す
+            let deg = (FI_AGE[e][k] as f32) * LOG_SPIN;
+            PostureModule::set_rot(ib, &Vector3f { x: 0.0, y: 0.0, z: deg }, 0);
+        }
         let hit = nearest_enemy(boma, e, x, y + 4.0, 14.0) >= 0;
         if FI_KIND[e][k] == FI_LOG {
             if hit {
@@ -1603,6 +1667,166 @@ unsafe fn update_drops(fighter: &mut L2CFighterCommon, e: usize) {
                 remote_attack(fighter, e, x, y + 4.0, YLBOMB_DAMAGE, 361, 70, 50, YLBOMB_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_BOMB);
                 remove_drop(e, k);
             }
+        }
+    }
+}
+
+/// キャラクターのプレイヤー番号
+unsafe fn e_of(boma: *mut app::BattleObjectModuleAccessor) -> usize {
+    let e = WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if e >= 0 && e < 8 { e as usize } else { 0 }
+}
+
+// ---------------------------------------------------------------
+// 横アピール: 火遁の術
+//   20フレーム後に、小さな赤い光が地面に沿って滑っていく。止まったら地雷として残る
+//   光の上の見えない線に敵が触れるか、もう一度横アピールを押すと、ピカッと光ってから火柱
+// ---------------------------------------------------------------
+/// 地面の高さ（見つからなければ None）
+unsafe fn ground_y_at(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32) -> Option<f32> {
+    let from = Vector2f { x, y: y + 10.0 };
+    let dir = Vector2f { x: 0.0, y: -30.0 };
+    let mut hit = Vector2f { x: 0.0, y: 0.0 };
+    if GroundModule::ray_check_hit_pos(boma, &from, &dir, &mut hit, true) {
+        Some(hit.y)
+    } else {
+        None
+    }
+}
+
+unsafe fn fire_detonate(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    FIRE_STATE[e] = FIRE_FLASH;
+    FIRE_T[e] = FIRE_FLASH_WAIT;
+    // 敵を見つけたときのように、ピカッと光る
+    effect_at(boma, "sys_smash_flash", FIRE_X[e], FIRE_Y[e] + 6.0, 1.2, Some((1.0, 1.0, 1.0)));
+}
+
+unsafe fn update_fire(fighter: &mut L2CFighterCommon, e: usize) {
+    let boma = fighter.module_accessor;
+    let st = FIRE_STATE[e];
+    if st == FIRE_NONE {
+        return;
+    }
+    // 光が出ている間に横アピールを押したら、その瞬間に起爆
+    if st == FIRE_MOVE || st == FIRE_MINE {
+        if ControlModule::check_button_trigger(boma, *CONTROL_PAD_BUTTON_APPEAL_S_L)
+            || ControlModule::check_button_trigger(boma, *CONTROL_PAD_BUTTON_APPEAL_S_R)
+        {
+            fire_detonate(boma, e);
+            return;
+        }
+    }
+    match st {
+        FIRE_WAIT => {
+            FIRE_T[e] -= 1;
+            if FIRE_T[e] <= 0 {
+                let x = PostureModule::pos_x(boma) + FIRE_DIR[e] * 10.0;
+                let y = PostureModule::pos_y(boma);
+                FIRE_X[e] = x;
+                FIRE_Y[e] = ground_y_at(boma, x, y).unwrap_or(y);
+                FIRE_STATE[e] = FIRE_MOVE;
+                FIRE_T[e] = FIRE_TRAVEL;
+                effect_at(boma, "sys_smash_flash", FIRE_X[e], FIRE_Y[e] + 2.0, 0.5, Some((1.0, 0.2, 0.1)));
+            }
+        }
+        FIRE_MOVE | FIRE_MINE => {
+            if st == FIRE_MOVE {
+                // 地面に沿って滑る。崖や壁に着いたら、そこで止まる
+                let nx = FIRE_X[e] + FIRE_DIR[e] * FIRE_SPEED;
+                let wall = {
+                    let from = Vector2f { x: FIRE_X[e], y: FIRE_Y[e] + 3.0 };
+                    let dir = Vector2f { x: FIRE_DIR[e] * FIRE_SPEED * 2.0, y: 0.0 };
+                    (GroundModule::ray_check(boma, &from, &dir, true) as u64) != 0
+                };
+                let gy = ground_y_at(boma, nx, FIRE_Y[e]);
+                FIRE_T[e] -= 1;
+                if wall || gy.is_none() || FIRE_T[e] <= 0 {
+                    FIRE_STATE[e] = FIRE_MINE;
+                    FIRE_T[e] = FIRE_MINE_LIFE;
+                } else {
+                    FIRE_X[e] = nx;
+                    FIRE_Y[e] = gy.unwrap();
+                }
+                if FIRE_T[e] % 3 == 0 {
+                    effect_at(boma, "sys_smash_flash", FIRE_X[e], FIRE_Y[e] + 1.5, 0.3, Some((1.0, 0.15, 0.1)));
+                }
+            } else {
+                FIRE_T[e] -= 1;
+                if FIRE_T[e] % 12 == 0 {
+                    effect_at(boma, "sys_smash_flash", FIRE_X[e], FIRE_Y[e] + 1.5, 0.35, Some((1.0, 0.15, 0.1)));
+                }
+                if FIRE_T[e] <= 0 {
+                    FIRE_STATE[e] = FIRE_NONE;
+                    effect_at(boma, "sys_dash_smoke", FIRE_X[e], FIRE_Y[e], 0.6, None);
+                    return;
+                }
+            }
+            // 光の上へ伸びる見えない線に、敵が触れたら起爆
+            for i in 0..fighter_count() {
+                let t = match fighter_at(i) {
+                    Some(t) => t,
+                    None => continue,
+                };
+                if !is_enemy(boma, e, i, t) {
+                    continue;
+                }
+                let tx = PostureModule::pos_x(t);
+                let ty = PostureModule::pos_y(t);
+                if (tx - FIRE_X[e]).abs() < FIRE_LINE_HALF && ty > FIRE_Y[e] - 4.0 && ty < FIRE_Y[e] + FIRE_LINE_HEIGHT {
+                    fire_detonate(boma, e);
+                    return;
+                }
+            }
+        }
+        FIRE_FLASH => {
+            FIRE_T[e] -= 1;
+            if FIRE_T[e] <= 0 {
+                FIRE_STATE[e] = FIRE_PILLAR;
+                FIRE_T[e] = 0;
+                FIRE_HITS[e] = 0;
+            }
+        }
+        _ => {
+            // 火柱: 最初に大きな一撃、そのあと連続ダメージ、最後にまあまあ強く吹っ飛ばす。その間、近くの敵を吸い込む
+            let (x, y) = (FIRE_X[e], FIRE_Y[e]);
+            let cy = y + FIRE_LINE_HEIGHT * 0.4;
+            for i in 0..fighter_count() {
+                let t = match fighter_at(i) {
+                    Some(t) => t,
+                    None => continue,
+                };
+                if !is_enemy(boma, e, i, t) {
+                    continue;
+                }
+                let dx = x - PostureModule::pos_x(t);
+                let dy = cy - (PostureModule::pos_y(t) + 8.0);
+                let d = (dx * dx + dy * dy).sqrt();
+                if d < FIRE_PULL_RANGE && d > 2.0 {
+                    let p = FIRE_PULL_POWER.min(d);
+                    PostureModule::add_pos(t, &Vector3f { x: dx / d * p, y: dy / d * p * 0.5, z: 0.0 });
+                }
+            }
+            if FIRE_T[e] % 3 == 0 {
+                for k in 0..4 {
+                    effect_at(boma, "sys_hit_fire", x, y + 4.0 + k as f32 * 10.0, 1.2, None);
+                }
+            }
+            if FIRE_T[e] % FIRE_MULTI_EVERY == 0 {
+                let n = FIRE_HITS[e];
+                if n == 0 {
+                    effect_at(boma, "sys_bomb_a", x, cy, 1.0, Some((1.0, 0.4, 0.1)));
+                    remote_attack(fighter, e, x, cy, FIRE_FIRST_DAMAGE, 90, 0, 20, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                } else if n <= FIRE_MULTI_COUNT {
+                    remote_attack(fighter, e, x, cy, FIRE_MULTI_DAMAGE, 90, 0, 15, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                } else {
+                    effect_at(boma, "sys_bomb_b", x, cy + 10.0, 1.2, Some((1.0, 0.4, 0.1)));
+                    remote_attack(fighter, e, x, cy, FIRE_FINAL_DAMAGE, 80, 85, 60, FIRE_PILLAR_SIZE, 0, "collision_attr_fire", *COLLISION_SOUND_ATTR_FIRE);
+                    FIRE_STATE[e] = FIRE_NONE;
+                    return;
+                }
+                FIRE_HITS[e] += 1;
+            }
+            FIRE_T[e] += 1;
         }
     }
 }
@@ -1695,8 +1919,10 @@ unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
     let x = PostureModule::pos_x(ib);
     let y = PostureModule::pos_y(ib);
 
-    // 殴られた: こちらが置いた場所から大きくずれていたら、吹っ飛ばされたとみなす
-    if DOLL_MODE[e] != DOLL_HURT && DOLL_AGE[e] > 2 && (x - DOLL_SETX[e]).abs() > 4.0 {
+    // 殴られた: 人形に横向きの勢いがついていたら、吹っ飛ばされたとみなす
+    //   （こちらは位置を直接動かしているだけなので、勢いがつくのは殴られたときだけ）
+    let sx = KineticModule::get_sum_speed_x(ib, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN);
+    if DOLL_MODE[e] != DOLL_HURT && DOLL_AGE[e] > 2 && (sx.abs() > DOLL_HURT_SPEED || (x - DOLL_SETX[e]).abs() > 4.0) {
         DOLL_HPV[e] -= 1;
         effect_at(boma, "sys_hit_normal_s", x, y + 6.0, 1.0, None);
         if DOLL_HPV[e] <= 0 {
@@ -1704,7 +1930,7 @@ unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
             return;
         }
         DOLL_MODE[e] = DOLL_HURT;
-        DOLL_T[e] = 30;
+        DOLL_T[e] = 40;
     }
 
     // 目標: 一番近い敵
@@ -1719,8 +1945,8 @@ unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
                 DOLL_MODE[e] = DOLL_CHASE;
             }
             DOLL_SETX[e] = x;
-            DOLL_ROT[e] += DOLL_SPIN;
-            PostureModule::set_rot(ib, &Vector3f { x: 0.0, y: DOLL_ROT[e], z: 0.0 }, 0);
+            DOLL_AIR[e] = true;
+            DOLL_VY[e] = 0.0;
             return;
         }
         DOLL_CHASE => {
@@ -1731,7 +1957,7 @@ unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
                 if ddx * ddx + ddy * ddy < 16.0 * 16.0 {
                     // 敵に触れた: さらにクルクル回ってから突撃
                     DOLL_MODE[e] = DOLL_WINDUP;
-                    DOLL_T[e] = 20;
+                    DOLL_T[e] = DOLL_WINDUP_FRAMES;
                 } else {
                     dx = DOLL_DIR[e] * DOLL_SPEED;
                 }
@@ -1781,23 +2007,38 @@ unsafe fn update_doll(fighter: &mut L2CFighterCommon, e: usize) {
     if DOLL_AIR[e] {
         ny = y + DOLL_VY[e];
         DOLL_VY[e] -= DOLL_GRAVITY;
-        if DOLL_VY[e] < 0.0 && ground_below(boma, nx, ny, 3.0) {
+        if DOLL_VY[e] < 0.0 && ground_below(boma, nx, ny - DOLL_LIFT, 3.0) {
             DOLL_AIR[e] = false;
             DOLL_VY[e] = 0.0;
         }
         if DOLL_VY[e] < -4.0 {
             DOLL_VY[e] = -4.0;
         }
-    } else if !ground_below(boma, nx, y, 3.0) {
-        // 足元に地面がない（落ちている）
-        DOLL_AIR[e] = true;
-        DOLL_VY[e] = 0.0;
+    } else {
+        // 地面の高さを調べて、少し浮かせて置く（埋まって見えないように）
+        let from = Vector2f { x: nx, y: y + 10.0 };
+        let dir = Vector2f { x: 0.0, y: -16.0 };
+        let mut hit = Vector2f { x: 0.0, y: 0.0 };
+        if GroundModule::ray_check_hit_pos(boma, &from, &dir, &mut hit, true) {
+            ny = hit.y + DOLL_LIFT;
+        } else {
+            // 足元に地面がない（落ちている）
+            DOLL_AIR[e] = true;
+            DOLL_VY[e] = 0.0;
+        }
     }
     if nx.is_nan() {
         nx = x;
     }
     PostureModule::set_pos(ib, &Vector3f { x: nx, y: ny, z: 0.0 });
     KineticModule::clear_speed_all(ib);
+    // クルクル回る: 回転を指定しつつ、数フレームごとに向きを反対にする（回転が効かなくても回って見えるように）
+    let spin_every = if DOLL_MODE[e] == DOLL_CHASE { DOLL_FLIP_EVERY * 2 } else { DOLL_FLIP_EVERY };
+    if DOLL_AGE[e] % spin_every == 0 {
+        let lr = -PostureModule::lr(ib);
+        PostureModule::set_lr(ib, lr);
+        PostureModule::update_rot_y_lr(ib);
+    }
     PostureModule::set_rot(ib, &Vector3f { x: 0.0, y: DOLL_ROT[e], z: 0.0 }, 0);
     DOLL_SETX[e] = nx;
 }
@@ -1992,6 +2233,8 @@ const LINGER_LIFE: i32 = 420;
 const PULL_RANGE: f32 = 55.0;
 const PULL_POWER: f32 = 0.8;
 const TOUCH_RANGE: f32 = 12.0;
+/// 最大溜めの B: 触れた敵に当てる回数（16回 × 5フレーム）
+const LINGER_HITS: i32 = 16;
 /// B（溜め途中）の毒: 回数・間隔・1回のダメージ（20回 × 30フレーム = 10秒）
 const POISON_COUNT: i32 = 20;
 const POISON_INTERVAL: i32 = 30;
@@ -2502,7 +2745,7 @@ unsafe fn update_shurikens(fighter: &mut L2CFighterCommon, e: usize) {
                             // 触れた: 連続ヒット
                             SH_DONE[s] = true;
                             SH_TARGET[s] = i;
-                            SH_HITS[s] = 8;
+                            SH_HITS[s] = LINGER_HITS;
                             SH_HIT_T[s] = 0;
                             break;
                         } else if d < PULL_RANGE {
