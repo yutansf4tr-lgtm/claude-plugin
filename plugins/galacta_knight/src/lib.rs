@@ -127,11 +127,11 @@ const BEAM_TOP: f32 = 110.0;
 /// 見た目: 光の剣を縦にして、縦に BEAM_LEN_SCALE 倍、横は合図のとき BEAM_THIN、ビームのとき BEAM_WIDE
 const BEAM_LEN_SCALE: f32 = 12.0;
 const BEAM_THIN: f32 = 0.6;
-const BEAM_WIDE: f32 = 7.0;
+const BEAM_WIDE: f32 = 10.5;
 /// エフェクトの基準点を柱のどこに置くか（0 = 下の端、0.5 = 真ん中）
 const BEAM_ANCHOR: f32 = 0.0;
 /// 見た目の柱をさらに上下にずらす（マイナスで下へ）。剣の光は基準点から少し離れて光り始めるので、その分を下げる
-const BEAM_EFFECT_SHIFT: f32 = -20.0;
+const BEAM_EFFECT_SHIFT: f32 = -32.0;
 /// 当たり判定（1発で大きくふっとばす、電気属性）
 const BEAM_DAMAGE: f32 = 18.0;
 const BEAM_ANGLE: u64 = 85;
