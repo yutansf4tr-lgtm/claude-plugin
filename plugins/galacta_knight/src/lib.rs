@@ -101,14 +101,14 @@ const CRESCENT_RANGE: f32 = 13.0;
 /// 斬撃の見た目の候補（見比べモード）。弱連打の締めのたびに次の候補へ。頭の上の光の数 = 番号
 /// (エフェクトの名前, 向き x, 向き z, 何フレーム再生してから止めるか, 大きさ)
 const CRESCENT_CANDIDATES: [(&str, f32, f32, i32, f32); 6] = [
-    ("sys_attack_arc", 0.0, 0.0, 3, 1.4),          // 1: 共通の三日月の軌跡（そのまま）
+    ("sys_attack_arc", -90.0, 0.0, 3, 1.4),        // 1: 共通の三日月の軌跡（進む向きを軸に -90度回す）
     ("sys_attack_arc", 90.0, 0.0, 3, 1.4),         // 2: 同じものを立てた向き
     ("sys_attack_arc_b", 0.0, 0.0, 3, 1.4),        // 3: 共通の三日月の軌跡（別の形）
     ("metaknight_smash_trace", 0.0, 0.0, 4, 1.2),  // 4: 横スマの軌跡
     ("metaknight_s3_trace", 0.0, 0.0, 4, 1.4),     // 5: 横強の軌跡
     ("metaknight_win1_trace", 0.0, 0.0, 4, 1.2),   // 6: 勝利ポーズの軌跡
 ];
-const CRESCENT_COMPARE_MODE: bool = true;
+const CRESCENT_COMPARE_MODE: bool = false;
 const CRESCENT_PICK: usize = 0;
 
 /// ふっとばされやすさ（0.5 = ふっとぶ強さが半分）
