@@ -16,6 +16,7 @@
 //!   空下  : 動き全体が0.5倍速。斬撃に合わせて4本（下向きに並べる）
 //!
 //! そのほか:
+//!   ふっとばされやすさ: 0.5倍
 //!   下B（ディメンジョンマント）: 動き全体が2倍速
 //!   空中で横に動く速さ: 1.3倍
 //!   空N・空前・空下・空上の間: 落ちない（空中で止まる）
@@ -70,6 +71,8 @@ const SWORD_DAMAGE: f32 = 5.0;
 const SWORD_KBG: i32 = 45;
 const SWORD_BKB: i32 = 30;
 
+/// ふっとばされやすさ（0.5 = ふっとぶ強さが半分）
+const KNOCKBACK_TAKEN_MUL: f32 = 0.5;
 /// 空下の動きの速さ
 const DAIR_RATE: f32 = 0.5;
 /// 下Bの動きの速さ
@@ -92,7 +95,7 @@ const NB_FINISH_SIZE: f32 = 14.0;
 const REMOTE_ATTACK_IDS: [u64; 4] = [4, 5, 6, 7];
 
 // ===== 光の剣 =====
-const MAX_SWORDS: usize = 16;
+const MAX_SWORDS: usize = 48;
 static mut SW_ON: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
 static mut SW_WAIT: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // 現れるまでの残りフレーム
 static mut SW_X: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8];
@@ -112,6 +115,7 @@ static mut PREV_ST: [i32; 8] = [-1; 8];
 static mut STALL_Y: [f32; 8] = [0.0; 8];
 static mut NB_T: [i32; 8] = [0; 8];
 static mut PREV_MOTION: [u64; 8] = [0; 8];
+static mut PREV_FRAME: [f32; 8] = [0.0; 8];
 static mut REMOTE_NEXT: [usize; 8] = [0; 8];
 static mut REMOTE_CLEAR: [[i32; 4]; 8] = [[0; 4]; 8];
 
@@ -243,9 +247,21 @@ unsafe fn clear_remote_attacks(boma: *mut app::BattleObjectModuleAccessor, e: us
 
 /// 光の剣を1本予約する（order 番目に現れる。ang = 世界での向き、度）
 unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) {
+    // 空きがなければ、一番長く飛んでいる剣を消して入れかえる
     let k = match SW_ON[e].iter().position(|&on| !on) {
         Some(k) => k,
-        None => return,
+        None => {
+            let mut oldest = 0;
+            for i in 1..MAX_SWORDS {
+                if SW_T[e][i] > SW_T[e][oldest] {
+                    oldest = i;
+                }
+            }
+            if let Some(me) = fighter_at(e as i32) {
+                kill_sword(me, e, oldest);
+            }
+            oldest
+        }
     };
     SW_ON[e][k] = true;
     SW_WAIT[e][k] = order * SWORD_GAP;
@@ -411,6 +427,8 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         return;
     }
     clear_remote_attacks(boma, e);
+    // ふっとばされやすさを下げる（毎フレームかけ直す）
+    DamageModule::set_reaction_mul(boma, KNOCKBACK_TAKEN_MUL);
     let st = StatusModule::status_kind(boma);
     let m = MotionModule::motion_kind(boma);
     let prev = PREV_ST[e];
@@ -435,7 +453,11 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     let x = PostureModule::pos_x(boma);
     let y = PostureModule::pos_y(boma);
     let started = st != prev;
-    let new_motion = m != prev_m;
+    // 同じ技をもう一度出したとき（動きが最初からやり直された）も「新しく始まった」とみなす
+    let mf = MotionModule::frame(boma);
+    let restarted = mf + 1.0 < PREV_FRAME[e];
+    PREV_FRAME[e] = mf;
+    let new_motion = m != prev_m || restarted;
 
     // 横スマ: 3本（同じ場所から、真横・少し上・もう少し上）
     if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && started {
@@ -455,7 +477,7 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     }
     // 下強: 1本（向いている方から少し下へ）
     if st == *FIGHTER_STATUS_KIND_ATTACK_LW3 && started {
-        queue_sword(e, x + lr * 16.0, y + 3.0, world_angle(105.0, lr), 0);
+        queue_sword(e, x + lr * 6.0, y + 8.0, world_angle(105.0, lr), 0);
     }
     // 下スマ: 4本（横スマの下2本を、前と後ろに）
     if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 && started {
