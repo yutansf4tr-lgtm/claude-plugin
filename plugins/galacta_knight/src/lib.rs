@@ -115,7 +115,7 @@ const CRESCENT_PICK: usize = 0;
 /// 上強: 光の柱（ビーム）
 /// パターン1: 真上・右・左の3本（間隔 BEAM_GAP） / パターン2: メタナイトを中心に4本（間隔 BEAM_GAP）
 /// 使うたびにパターンが切り替わる。合図（細い光）が出てから BEAM_WARN フレーム後にビームになる
-const BEAM_GAP: f32 = 40.0;
+const BEAM_GAP: f32 = 80.0;
 const BEAM_WARN: i32 = 60;
 const BEAM_GROW: i32 = 4; // 横にふくらむまで
 const BEAM_SHOW: i32 = 18; // 太いまま見えている時間
@@ -128,8 +128,10 @@ const BEAM_TOP: f32 = 110.0;
 const BEAM_LEN_SCALE: f32 = 12.0;
 const BEAM_THIN: f32 = 0.6;
 const BEAM_WIDE: f32 = 7.0;
-/// エフェクトの基準点を柱のどこに置くか（0 = 下の端、0.5 = 真ん中）。見た目がずれていたらここを変える
-const BEAM_ANCHOR: f32 = 0.5;
+/// エフェクトの基準点を柱のどこに置くか（0 = 下の端、0.5 = 真ん中）
+const BEAM_ANCHOR: f32 = 0.0;
+/// 見た目の柱をさらに上下にずらす（マイナスで下へ）。剣の光は基準点から少し離れて光り始めるので、その分を下げる
+const BEAM_EFFECT_SHIFT: f32 = -20.0;
 /// 当たり判定（1発で大きくふっとばす、電気属性）
 const BEAM_DAMAGE: f32 = 18.0;
 const BEAM_ANGLE: u64 = 85;
@@ -562,7 +564,7 @@ unsafe fn beam_attack(fighter: &mut L2CFighterCommon, id: u64, x: f32, y1: f32, 
 
 unsafe fn beam_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, base: f32) -> u32 {
     let (name, rot_off, _, scale) = SWORD_CANDIDATES[SWORD_PICK];
-    let y = base + BEAM_BOTTOM + (BEAM_TOP - BEAM_BOTTOM) * BEAM_ANCHOR;
+    let y = base + BEAM_BOTTOM + (BEAM_TOP - BEAM_BOTTOM) * BEAM_ANCHOR + BEAM_EFFECT_SHIFT;
     let pos = Vector3f { x, y, z: 0.0 };
     let rot = Vector3f { x: 0.0, y: 0.0, z: 90.0 + rot_off };
     EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32
