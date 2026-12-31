@@ -1,19 +1,27 @@
 //! ギャラクティックナイト（メタナイトの7番目のカラー = 内部値6）用プラグイン（galacta_knight）
 //!
-//! 試作その1:
-//!   横スマッシュ: 光の剣を3本、縦に並べて出す（一番下は向いている方向、上の2本は少しずつ上向き）。
-//!                 しばらく空中に止まったあと、それぞれの向きへ飛んでいく。
+//! 光の剣（メタナイトの下強の「突く光」= metaknight_lw3_sword を使う）:
+//!   - 順番に（5フレームずつ間をあけて）現れて、一瞬その場で止まってから、向いている方へ飛ぶ
+//!   - 敵に当たると消える。シールドで守られると、何もせずに消える（シールドは削らない）
+//!   - 地形にぶつかると、1回だけ跳ね返る（2回目は消える）
 //!
-//! 光の剣の見た目は、メタナイトの下強の「突く光」を使いたいが、その名前が分からないので、
-//! 名前の候補をいくつか同時に出している（ゲームにない名前は、出ないだけ）。
+//! 技ごとの光の剣（角度は「真上 = 0度、右回り、右を向いているとき」の数え方）:
+//!   横スマ: 3本（真横・少し上・もう少し上）
+//!   下スマ: 4本（前に2本・後ろに2本。横スマの下2本を両側に）
+//!   上スマ: 3本（真上 → 向いている方へ少し前 → その逆）
+//!   空N   : 2本（一番近い敵へ1本、そこから15度下へ傾けた1本）
+//!   空前  : 3本（80度・100度・120度）
+//!   空後  : 2本（280度・260度）
+//!   空下  : 動き全体が0.5倍速。斬撃に合わせて4本（下向きに並べる）
 
 #![feature(proc_macro_hygiene)]
 #![allow(non_snake_case)]
 
-use smash::app::{self, lua_bind::*};
+use smash::app::{self, lua_bind::*, sv_battle_object};
+use smash::hash40;
 use smash::lib::lua_const::*;
 use smash::lua2cpp::L2CFighterCommon;
-use smash::phx::{Hash40, Vector3f};
+use smash::phx::{Hash40, Vector2f, Vector3f};
 use smash_script::*;
 use smashline::*;
 
@@ -21,50 +29,106 @@ use smashline::*;
 /// 効果をつけるカラーの番号（0から数える。7番目のカラー = 6）
 const GALACTA_COLOR: i32 = 6;
 
-/// 光の剣の見た目に使うエフェクトの名前の候補
-const SWORD_EFFECTS: [&str; 3] = ["metaknight_sword_line", "metaknight_attack_line", "sys_attack_line"];
-/// 光の剣の大きさ・色
-const SWORD_SCALE: f32 = 1.6;
-const SWORD_RGB: (f32, f32, f32) = (1.0, 0.55, 0.95);
-/// エフェクトの向きがずれていたら、ここで回して合わせる（度）
-const SWORD_ROT_OFFSET: f32 = 0.0;
+/// 光の剣の見た目（メタナイトの下強の突く光）
+const SWORD_EFFECT: &str = "metaknight_lw3_sword";
+const SWORD_SCALE: f32 = 1.3;
+/// エフェクトは、もともと「上向き」に伸びる形なので、飛ぶ向きから90度引いて合わせる（ずれていたらここを変える）
+const SWORD_ROT_OFFSET: f32 = -90.0;
+/// 光が伸びきったところで形を止めるフレーム
+const SWORD_FREEZE_AT: i32 = 6;
 
-/// 横スマ: 3本の剣の位置（前へ、上へ）と、上向きの角度（度）
-const FSMASH_SWORDS: [(f32, f32, f32); 3] = [(16.0, 6.0, 0.0), (16.0, 18.0, 15.0), (16.0, 30.0, 30.0)];
-/// 横スマ: 止まっている時間・飛ぶ速さ・飛ぶ時間・ダメージ・当たる間隔
-const SWORD_HOLD: i32 = 18;
+/// 次の剣が現れるまでの間（フレーム）
+const SWORD_GAP: i32 = 5;
+/// 現れてから、その場で止まっている時間
+const SWORD_HOLD: i32 = 10;
+/// 飛ぶ速さ・飛ぶ時間
 const SWORD_SPEED: f32 = 5.0;
-const SWORD_FLY: i32 = 50;
+const SWORD_FLY: i32 = 60;
+/// 当たったとみなす距離・ダメージ・ふっとばし
+const SWORD_HIT_RANGE: f32 = 11.0;
 const SWORD_DAMAGE: f32 = 5.0;
-const SWORD_HIT_EVERY: i32 = 3;
-const SWORD_HIT_SIZE: f32 = 8.0;
+const SWORD_KBG: i32 = 45;
+const SWORD_BKB: i32 = 30;
+
+/// 空下の動きの速さ
+const DAIR_RATE: f32 = 0.5;
 
 /// 離れた場所に出す攻撃判定の番号（メタナイト本来の攻撃は若い番号を使うので、後ろの番号を使う）
 const REMOTE_ATTACK_IDS: [u64; 4] = [4, 5, 6, 7];
 
 // ===== 光の剣 =====
-const MAX_SWORDS: usize = 12;
+const MAX_SWORDS: usize = 16;
 static mut SW_ON: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
+static mut SW_WAIT: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8]; // 現れるまでの残りフレーム
 static mut SW_X: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8];
 static mut SW_Y: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8];
-static mut SW_ANG: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8]; // 世界での向き（度。0 = 右）
+static mut SW_VX: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8];
+static mut SW_VY: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8];
+static mut SW_ANG: [[f32; MAX_SWORDS]; 8] = [[0.0; MAX_SWORDS]; 8]; // 世界での向き（度。0 = 右、反時計回り）
 static mut SW_T: [[i32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
-static mut SW_EFF: [[[u32; 3]; MAX_SWORDS]; 8] = [[[0; 3]; MAX_SWORDS]; 8];
+static mut SW_BOUNCED: [[bool; MAX_SWORDS]; 8] = [[false; MAX_SWORDS]; 8];
+static mut SW_EFF: [[u32; MAX_SWORDS]; 8] = [[0; MAX_SWORDS]; 8];
 
 static mut PREV_ST: [i32; 8] = [-1; 8];
+static mut PREV_MOTION: [u64; 8] = [0; 8];
 static mut REMOTE_NEXT: [usize; 8] = [0; 8];
 static mut REMOTE_CLEAR: [[i32; 4]; 8] = [[0; 4]; 8];
 
-unsafe fn effect_at(boma: *mut app::BattleObjectModuleAccessor, name: &str, x: f32, y: f32, rot_z: f32, scale: f32, rgb: Option<(f32, f32, f32)>) -> u32 {
-    let pos = Vector3f { x, y, z: 0.0 };
-    let rot = Vector3f { x: 0.0, y: 0.0, z: rot_z };
-    let h = EffectModule::req(boma, Hash40::new(name), &pos, &rot, scale, 0, -1, false, 0) as u32;
-    if let Some(c) = rgb {
-        if h != 0 {
-            EffectModule::set_rgb(boma, h, c.0, c.1, c.2);
+
+extern "C" {
+    #[link_name = "\u{1}_ZN3lib9SingletonIN3app14FighterManagerEE9instance_E"]
+    static FIGHTER_MANAGER: *mut app::FighterManager;
+}
+
+unsafe fn fighter_count() -> i32 {
+    if FIGHTER_MANAGER.is_null() {
+        return 0;
+    }
+    (FighterManager::entry_count(FIGHTER_MANAGER) as i32).min(8)
+}
+
+unsafe fn fighter_at(i: i32) -> Option<*mut app::BattleObjectModuleAccessor> {
+    if i < 0 || i >= 8 {
+        return None;
+    }
+    let id = app::Fighter::get_id_from_entry_id(i);
+    if !sv_battle_object::is_active(id) {
+        return None;
+    }
+    let b = sv_battle_object::module_accessor(id);
+    if b.is_null() { None } else { Some(b) }
+}
+
+/// 敵か（自分でもチームメイトでもない、生きているファイター）
+unsafe fn is_enemy(e: usize, i: i32, t: *mut app::BattleObjectModuleAccessor) -> bool {
+    if i as usize == e {
+        return false;
+    }
+    if let Some(me) = fighter_at(e as i32) {
+        if TeamModule::team_no(t) == TeamModule::team_no(me) {
+            return false;
         }
     }
-    h
+    let st = StatusModule::status_kind(t);
+    st != *FIGHTER_STATUS_KIND_DEAD && st != *FIGHTER_STATUS_KIND_STANDBY
+}
+
+/// 「真上 = 0度、右回り、右向きのとき」の角度を、世界での向き（0 = 右、反時計回り）に直す
+fn world_angle(user_deg: f32, lr: f32) -> f32 {
+    let a = 90.0 - user_deg;
+    if lr > 0.0 { a } else { 180.0 - a }
+}
+
+unsafe fn flash(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, scale: f32) {
+    let pos = Vector3f { x, y, z: 0.0 };
+    let rot = Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+    EffectModule::req(boma, Hash40::new("sys_smash_flash"), &pos, &rot, scale, 0, -1, false, 0);
+}
+
+unsafe fn sword_effect(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, ang: f32) -> u32 {
+    let pos = Vector3f { x, y, z: 0.0 };
+    let rot = Vector3f { x: 0.0, y: 0.0, z: ang + SWORD_ROT_OFFSET };
+    EffectModule::req(boma, Hash40::new(SWORD_EFFECT), &pos, &rot, SWORD_SCALE, 0, -1, false, 0) as u32
 }
 
 /// 離れた場所に、メタナイトの攻撃判定を出す（2フレーム後に消える）
@@ -129,73 +193,156 @@ unsafe fn clear_remote_attacks(boma: *mut app::BattleObjectModuleAccessor, e: us
     }
 }
 
-/// 光の剣を1本出す（ang = 世界での向き、度）
-unsafe fn spawn_sword(boma: *mut app::BattleObjectModuleAccessor, e: usize, x: f32, y: f32, ang: f32) {
+/// 光の剣を1本予約する（order 番目に現れる。ang = 世界での向き、度）
+unsafe fn queue_sword(e: usize, x: f32, y: f32, ang: f32, order: i32) {
     let k = match SW_ON[e].iter().position(|&on| !on) {
         Some(k) => k,
         None => return,
     };
     SW_ON[e][k] = true;
+    SW_WAIT[e][k] = order * SWORD_GAP;
     SW_X[e][k] = x;
     SW_Y[e][k] = y;
     SW_ANG[e][k] = ang;
+    let a = ang.to_radians();
+    SW_VX[e][k] = a.cos() * SWORD_SPEED;
+    SW_VY[e][k] = a.sin() * SWORD_SPEED;
     SW_T[e][k] = 0;
-    for n in 0..SWORD_EFFECTS.len() {
-        SW_EFF[e][k][n] = effect_at(boma, SWORD_EFFECTS[n], x, y, ang + SWORD_ROT_OFFSET, SWORD_SCALE, Some(SWORD_RGB));
-    }
-    effect_at(boma, "sys_smash_flash", x, y, 0.0, 0.5, Some(SWORD_RGB));
+    SW_BOUNCED[e][k] = false;
+    SW_EFF[e][k] = 0;
 }
 
 unsafe fn kill_sword(boma: *mut app::BattleObjectModuleAccessor, e: usize, k: usize) {
     SW_ON[e][k] = false;
-    for n in 0..SWORD_EFFECTS.len() {
-        let h = SW_EFF[e][k][n];
-        if h != 0 {
-            EffectModule::kill(boma, h, false, false);
-            SW_EFF[e][k][n] = 0;
-        }
+    let h = SW_EFF[e][k];
+    if h != 0 {
+        EffectModule::kill(boma, h, false, false);
+        SW_EFF[e][k] = 0;
     }
 }
 
-/// 光の剣を動かす: 少しの間その場で止まって（エフェクトも止める）、そのあと向いている方へ飛ぶ
+unsafe fn wall_hit(boma: *mut app::BattleObjectModuleAccessor, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+    let from = Vector2f { x, y };
+    let dir = Vector2f { x: dx, y: dy };
+    (GroundModule::ray_check(boma, &from, &dir, true) as u64) != 0
+}
+
 unsafe fn update_swords(fighter: &mut L2CFighterCommon, e: usize) {
     let boma = fighter.module_accessor;
     for k in 0..MAX_SWORDS {
         if !SW_ON[e][k] {
             continue;
         }
+        // まだ現れる順番が来ていない
+        if SW_WAIT[e][k] > 0 {
+            SW_WAIT[e][k] -= 1;
+            if SW_WAIT[e][k] > 0 {
+                continue;
+            }
+        }
+        if SW_T[e][k] == 0 {
+            SW_EFF[e][k] = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
+            flash(boma, SW_X[e][k], SW_Y[e][k], 0.4);
+        }
         SW_T[e][k] += 1;
         let t = SW_T[e][k];
+
         if t > SWORD_HOLD {
-            let a = SW_ANG[e][k].to_radians();
-            SW_X[e][k] += a.cos() * SWORD_SPEED;
-            SW_Y[e][k] += a.sin() * SWORD_SPEED;
-            if (t - SWORD_HOLD) % SWORD_HIT_EVERY == 0 {
-                remote_attack(fighter, e, SW_X[e][k], SW_Y[e][k], SWORD_DAMAGE, 361, 40, 30, SWORD_HIT_SIZE);
-            }
-        }
-        let pos = Vector3f { x: SW_X[e][k], y: SW_Y[e][k], z: 0.0 };
-        let rot = Vector3f { x: 0.0, y: 0.0, z: SW_ANG[e][k] + SWORD_ROT_OFFSET };
-        for n in 0..SWORD_EFFECTS.len() {
-            let mut h = SW_EFF[e][k][n];
-            if h != 0 && !EffectModule::is_exist_effect(boma, h) {
-                // 消えてしまったら出し直す
-                h = effect_at(boma, SWORD_EFFECTS[n], SW_X[e][k], SW_Y[e][k], SW_ANG[e][k] + SWORD_ROT_OFFSET, SWORD_SCALE, Some(SWORD_RGB));
-                SW_EFF[e][k][n] = h;
-            }
-            if h != 0 {
-                EffectModule::set_pos(boma, h, &pos);
-                EffectModule::set_rot(boma, h, &rot);
-                // 出てすぐ（光が伸びきったところ）で、エフェクトの動きを止めて形を固定する
-                if t >= 3 {
-                    EffectModule::set_rate(boma, h, 0.0);
+            // 地形にぶつかったら、1回だけ跳ね返る
+            let (x, y) = (SW_X[e][k], SW_Y[e][k]);
+            let (vx, vy) = (SW_VX[e][k], SW_VY[e][k]);
+            let hit_h = vx.abs() > 0.01 && wall_hit(boma, x, y, vx, 0.0);
+            let hit_v = vy.abs() > 0.01 && wall_hit(boma, x, y, 0.0, vy);
+            if hit_h || hit_v {
+                if SW_BOUNCED[e][k] {
+                    flash(boma, x, y, 0.4);
+                    kill_sword(boma, e, k);
+                    continue;
                 }
+                SW_BOUNCED[e][k] = true;
+                if hit_h {
+                    SW_VX[e][k] = -vx;
+                }
+                if hit_v {
+                    SW_VY[e][k] = -vy;
+                }
+                SW_ANG[e][k] = SW_VY[e][k].atan2(SW_VX[e][k]).to_degrees();
+                flash(boma, x, y, 0.3);
+            }
+            SW_X[e][k] += SW_VX[e][k];
+            SW_Y[e][k] += SW_VY[e][k];
+
+            // 敵に触れたら: シールド中なら何もせず消える。そうでなければ当てて消える
+            let mut gone = false;
+            for i in 0..fighter_count() {
+                let tb = match fighter_at(i) {
+                    Some(tb) => tb,
+                    None => continue,
+                };
+                if !is_enemy(e, i, tb) {
+                    continue;
+                }
+                let tx = PostureModule::pos_x(tb);
+                let ty = PostureModule::pos_y(tb) + 8.0;
+                let dx = tx - SW_X[e][k];
+                let dy = ty - SW_Y[e][k];
+                if dx * dx + dy * dy > SWORD_HIT_RANGE * SWORD_HIT_RANGE {
+                    continue;
+                }
+                let ts = StatusModule::status_kind(tb);
+                let guarding = ts == *FIGHTER_STATUS_KIND_GUARD_ON || ts == *FIGHTER_STATUS_KIND_GUARD || ts == *FIGHTER_STATUS_KIND_GUARD_DAMAGE;
+                if !guarding {
+                    remote_attack(fighter, e, tx, ty, SWORD_DAMAGE, 361, SWORD_KBG, SWORD_BKB, 8.0);
+                }
+                flash(boma, SW_X[e][k], SW_Y[e][k], 0.5);
+                gone = true;
+                break;
+            }
+            if gone {
+                kill_sword(boma, e, k);
+                continue;
             }
         }
+
+        // 見た目を合わせる（消えていたら出し直す）
+        let mut h = SW_EFF[e][k];
+        if h == 0 || !EffectModule::is_exist_effect(boma, h) {
+            h = sword_effect(boma, SW_X[e][k], SW_Y[e][k], SW_ANG[e][k]);
+            SW_EFF[e][k] = h;
+        }
+        if h != 0 {
+            EffectModule::set_pos(boma, h, &Vector3f { x: SW_X[e][k], y: SW_Y[e][k], z: 0.0 });
+            EffectModule::set_rot(boma, h, &Vector3f { x: 0.0, y: 0.0, z: SW_ANG[e][k] + SWORD_ROT_OFFSET });
+            if t >= SWORD_FREEZE_AT {
+                EffectModule::set_rate(boma, h, 0.0);
+            }
+        }
+
         if t > SWORD_HOLD + SWORD_FLY {
             kill_sword(boma, e, k);
         }
     }
+}
+
+/// 一番近い敵の体の位置
+unsafe fn nearest_enemy_pos(e: usize, x: f32, y: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    let mut best_d = f32::MAX;
+    for i in 0..fighter_count() {
+        if let Some(tb) = fighter_at(i) {
+            if !is_enemy(e, i, tb) {
+                continue;
+            }
+            let tx = PostureModule::pos_x(tb);
+            let ty = PostureModule::pos_y(tb) + 8.0;
+            let d = (tx - x) * (tx - x) + (ty - y) * (ty - y);
+            if d < best_d {
+                best_d = d;
+                best = Some((tx, ty));
+            }
+        }
+    }
+    best
 }
 
 unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
@@ -210,8 +357,11 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
     }
     clear_remote_attacks(boma, e);
     let st = StatusModule::status_kind(boma);
+    let m = MotionModule::motion_kind(boma);
     let prev = PREV_ST[e];
+    let prev_m = PREV_MOTION[e];
     PREV_ST[e] = st;
+    PREV_MOTION[e] = m;
 
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
         for k in 0..MAX_SWORDS {
@@ -222,16 +372,64 @@ unsafe extern "C" fn metaknight_frame(fighter: &mut L2CFighterCommon) {
         return;
     }
 
-    // 横スマ: 溜めを離した瞬間に、光の剣を3本並べて出す
-    if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && prev != *FIGHTER_STATUS_KIND_ATTACK_S4 {
-        let lr = PostureModule::lr(boma);
-        let x = PostureModule::pos_x(boma);
-        let y = PostureModule::pos_y(boma);
-        for (fx, fy, up) in FSMASH_SWORDS.iter() {
-            // 右向きなら上向きの角度そのまま、左向きなら左右反転した角度
-            let ang = if lr > 0.0 { *up } else { 180.0 - *up };
-            spawn_sword(boma, e, x + lr * fx, y + fy, ang);
+    let lr = PostureModule::lr(boma);
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma);
+    let started = st != prev;
+    let new_motion = m != prev_m;
+
+    // 横スマ: 3本（同じ場所から、真横・少し上・もう少し上）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_S4 && started {
+        for (n, up) in [0.0f32, 10.0, 20.0].iter().enumerate() {
+            queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0 - up, lr), n as i32);
         }
+    }
+    // 下スマ: 4本（横スマの下2本を、前と後ろに）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 && started {
+        queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(90.0, lr), 0);
+        queue_sword(e, x - lr * 16.0, y + 4.0, world_angle(90.0, -lr), 1);
+        queue_sword(e, x + lr * 16.0, y + 4.0, world_angle(80.0, lr), 2);
+        queue_sword(e, x - lr * 16.0, y + 4.0, world_angle(80.0, -lr), 3);
+    }
+    // 上スマ: 3本（真上 → 向いている方へ少し前 → その逆）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_HI4 && started {
+        queue_sword(e, x, y + 20.0, world_angle(0.0, lr), 0);
+        queue_sword(e, x, y + 20.0, world_angle(15.0, lr), 1);
+        queue_sword(e, x, y + 20.0, world_angle(-15.0, lr), 2);
+    }
+    if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && (started || new_motion) {
+        let cy = y + 8.0;
+        if m == hash40("attack_air_n") {
+            // 空N: 一番近い敵へ1本、そこから15度下へ傾けた1本
+            let aim = match nearest_enemy_pos(e, x, cy) {
+                Some((tx, ty)) => (ty - cy).atan2(tx - x).to_degrees(),
+                None => if lr > 0.0 { 0.0 } else { 180.0 },
+            };
+            // 「下へ傾ける」= 真下（-90度）に近づける向きに15度回す
+            let down = if aim.to_radians().cos() >= 0.0 { aim - 15.0 } else { aim + 15.0 };
+            queue_sword(e, x, cy, aim, 0);
+            queue_sword(e, x, cy, down, 1);
+        } else if m == hash40("attack_air_f") {
+            // 空前: 目の前に3本（80度・100度・120度）
+            for (n, d) in [80.0f32, 100.0, 120.0].iter().enumerate() {
+                queue_sword(e, x + lr * 14.0, cy, world_angle(*d, lr), n as i32);
+            }
+        } else if m == hash40("attack_air_b") {
+            // 空後: 後ろに2本（280度・260度）
+            for (n, d) in [280.0f32, 260.0].iter().enumerate() {
+                queue_sword(e, x - lr * 14.0, cy, world_angle(*d, lr), n as i32);
+            }
+        } else if m == hash40("attack_air_lw") {
+            // 空下: 斬撃に合わせて、下向きに4本並べる
+            for (n, d) in [150.0f32, 170.0, 190.0, 210.0].iter().enumerate() {
+                let ox = lr * (n as f32 - 1.5) * 6.0;
+                queue_sword(e, x + ox, y - 4.0, world_angle(*d, lr), n as i32);
+            }
+        }
+    }
+    // 空下: 動き全体を0.5倍速に
+    if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_lw") {
+        MotionModule::set_rate(boma, DAIR_RATE);
     }
 
     update_swords(fighter, e);
