@@ -20,7 +20,7 @@
 //!   空中で下アピール: 真上にダークボールを打ち上げたあと、ステージの地面があるところへダークボールが降り注ぐ（屋根の下は安全）
 //!   空中で上アピール: 巨大な「ねんりき」の波動がまわりに広がり、触れた敵は小さくなる（時間で戻る）
 //!   ジャンプボタン: そのまま = 回転弾幕 / 下 = 4方向を45度ずつ回して6回（6秒でまたチャージ） / 上 = 花火 /
-//!     前 = 頭上に6個並べて斜め前へ / 後 = 広い範囲のランダムな位置から敵を狙う速い玉
+//!     前 = 大きい玉3個が回りながら敵の方へ / 後 = 広い範囲のランダムな位置から敵を狙う速い玉
 //!   空上A: 大きい玉4個の衛星 / 空下A: 枝分かれしながら下へ伸びる根っこ
 //!   横B: 20フレーム後、ランダムな敵の位置でねんりきが縮み、闇の爆発
 //!   上B: テレポートで消えた瞬間に、一番近い敵へ小さいシャドーボール3発
@@ -64,7 +64,8 @@ const NAIR_SCALE: f32 = 1.6;
 const NAIR_GROW: f32 = 0.9; // 1フレームに広がる量
 const NAIR_SPIN: f32 = 0.8; // 1フレームに回る角度（度）
 const NAIR_LIFE: i32 = 240;
-const NAIR_START_STEP: f32 = 20.0; // 1回使うたびに、次の開始角度をこれだけずらす
+const NAIR_START_STEP: f32 = 20.0;
+const NAIR_RECHARGE: i32 = 240; // 4秒でまたチャージ // 1回使うたびに、次の開始角度をこれだけずらす
 const NAIR_DAMAGE: f32 = 3.0;
 
 /// 空上（迫撃砲）
@@ -78,9 +79,9 @@ const UAIR_BLAST: f32 = 16.0;
 /// 空前
 const FAIR_SCALE: f32 = 0.7;
 const FAIR_SPEED: f32 = 3.5;
-const FAIR_LIFE: i32 = 50;
+const FAIR_LIFE: i32 = 150;
 const FAIR_DAMAGE: f32 = 4.0;
-const FAIR_RECHARGE: i32 = 60; // 使ったあと、これだけのフレームでまたチャージされる
+const FAIR_RECHARGE: i32 = 120; // 使ったあと、これだけのフレームでまたチャージされる
 /// 空前（Aボタン）: 5個縦に並んだ玉の壁が、まっすぐ進む（相手や地形を貫通）
 const FAIR_WALL_SPEED: f32 = 1.0;
 const FAIR_WALL_GAP: f32 = 12.0;
@@ -148,8 +149,14 @@ const UPB_BALL_DAMAGE: f32 = 3.0;
 /// NB: シャドーボールが消えるまでの時間の倍率
 const NB_LIFE_MUL_EVERY: i32 = 2; // この数のフレームに1回、残り時間を1フレーム戻す（2 = 2倍長持ち）
 
-/// 空中攻撃を出した瞬間に左スティックがこれ以上倒れていたら「左スティック（A）の技」、そうでなければ「右スティックの技」
-const MAIN_STICK_THRESHOLD: f32 = 0.3;
+/// −ボタンで、空前・空後・空上・空下のダーク技を2つのモードで切りかえる
+/// モード1（最初）: 拡散する弾 / 跳ね返る3個 / 迫撃砲 / 6方向の爆弾
+/// モード2      : 弾の壁 / 追いかける玉 / 衛星 / 根っこ
+const MINUS_BIT: u64 = 1 << 11;
+/// ダメージが多いほど、ふっとばされたあと飛べるようになるまでの時間がのびる
+/// （NOFLY_FROM% を超えた分 × NOFLY_PER_PERCENT フレーム）
+const NOFLY_FROM: f32 = 50.0;
+const NOFLY_PER_PERCENT: f32 = 0.6;
 /// 空下（右スティック）: 元の空下の攻撃判定が出るフレーム
 const DAIR_FIRE_FRAME: f32 = 19.0;
 /// ダークボールを撃つ音（連続で鳴りすぎないよう、この間隔をあける）
@@ -177,7 +184,13 @@ const FW_SPEED: f32 = 3.0;
 const FW_SHARDS: i32 = 16;
 const FW_SHARD_SPEED: f32 = 2.5;
 const FW_SHARD_DAMAGE: f32 = 4.0;
-/// ジャンプ＋前: 頭上に6個並べて、斜め前へ前進（貫通。玉と玉の間をくぐれば避けられる）
+/// ジャンプ＋前: 大きい玉3個が、見えない中心のまわりを回りながら、一番近い敵の方へ進む（貫通。回っている間に入ってくぐれば避けられる）
+const TRI_RADIUS: f32 = 35.0;
+const TRI_SPIN: f32 = 2.0;
+const TRI_SPEED: f32 = 1.6;
+const TRI_LIFE: i32 = 200;
+const TRI_SCALE: f32 = 2.0;
+const TRI_DAMAGE: f32 = 8.0;
 const ROW_COUNT: i32 = 6;
 const ROW_GAP: f32 = 48.0;
 const ROW_HEIGHT: f32 = 45.0;
@@ -235,7 +248,9 @@ const LASER_EYE_Y: f32 = 16.0; // 足元から目までの高さ（大きさ1の
 const LASER_SHOW: i32 = 30;
 const LASER_DAMAGE: f32 = 3.0; // 連続ヒット1回分
 const LASER_HIT_EVERY: i32 = 4;
-const LASER_FINISH_DAMAGE: f32 = 8.0; // 最後の1発
+const LASER_FINISH_DAMAGE: f32 = 12.0; // 最後の1発（大きくふっとばす）
+const LASER_FINISH_KBG: i32 = 100;
+const LASER_FINISH_BKB: i32 = 75;
 const LASER_SIZE: f32 = 7.0;
 /// レーザーの見た目の候補（見比べモード）。下Bのレーザーを撃つたびに次の候補へ。頭の上の光の数 = 番号
 /// (向き x, 向き y, 向き z, 伸ばす向き: 0 = x / 1 = y / 2 = z, 伸ばす倍率)
@@ -266,6 +281,7 @@ const K_HOMING: u8 = 7; // ゆっくり加速しながら敵を追う。地面�
 const K_ORBIT: u8 = 8; // Trevenant のまわりを回る
 const K_ROOT: u8 = 9; // 枝分かれしながら下へ
 const K_FIREWORK: u8 = 10; // 上へ上がって破裂
+const K_TRI: u8 = 11; // 動く中心のまわりを回る
 
 #[derive(Clone, Copy)]
 struct Ball {
@@ -318,13 +334,19 @@ static mut DARK_T: [i32; 8] = [0; 8];
 static mut NAIR_DIR: [f32; 8] = [1.0; 8];
 static mut FLY_ACTIVE: [bool; 8] = [false; 8];
 static mut NAIR_START: [f32; 8] = [0.0; 8];
-static mut SB_WAIT: [i32; 8] = [0; 8];
-static mut SB_T: [i32; 8] = [0; 8];
-static mut SB_X: [f32; 8] = [0.0; 8];
-static mut SB_Y: [f32; 8] = [0.0; 8];
-static mut SB_EFF: [u32; 8] = [0; 8];
+const MAX_SB: usize = 8;
+static mut SB_WAIT: [[i32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
+static mut SB_T: [[i32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
+static mut SB_X: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
+static mut SB_Y: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
+static mut SB_EFF: [[u32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
+static mut NOFLY_T: [i32; 8] = [0; 8];
+static mut WAS_NOFLY: [bool; 8] = [false; 8];
 static mut NB_TICK: [u32; 64] = [0; 64];
 static mut SE_CD: [i32; 8] = [0; 8];
+static mut DARK_MODE: usize = 0;
+static mut MODE_SHOWN: [usize; 8] = [0; 8];
+static mut MINUS_PREV: [bool; 9] = [false; 9];
 static mut UPB_X: [f32; 8] = [0.0; 8];
 static mut UPB_Y: [f32; 8] = [0.0; 8];
 static mut LASER_X: [f32; 8] = [0.0; 8];
@@ -565,6 +587,13 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
                     b.y += b.vy;
                 }
             }
+            K_TRI => {
+                b.cx += b.vx;
+                b.cy += b.vy;
+                b.ang += b.dang;
+                b.x = b.cx + b.r * b.ang.to_radians().cos();
+                b.y = b.cy + b.r * b.ang.to_radians().sin();
+            }
             K_ORBIT => {
                 b.ang += b.dang;
                 let (ox, oy) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma) + 10.0 * SCALE);
@@ -683,7 +712,7 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
                 }
                 match b.kind {
                     K_LOB | K_HOMING => boom = true,
-                    K_ORBIT | K_ROOT => {
+                    K_ORBIT | K_ROOT | K_TRI => {
                         remote_attack(fighter, e, tx, ty, b.dmg, 361, 50, 35, 8.0);
                         b.hit_cd = 20;
                     }
@@ -957,7 +986,32 @@ unsafe fn dark_firework(e: usize, x: f32, y: f32) {
     }
 }
 
-/// ジャンプ＋前: 頭上に6個並べて、斜め前へ前進
+/// ジャンプ＋前: 大きい玉3個が、見えない中心のまわりを回りながら、一番近い敵の方へ進む
+unsafe fn dark_tri(e: usize, x: f32, y: f32, lr: f32) {
+    let (tx, ty) = nearest_enemy_pos(e, x, y).unwrap_or((x + lr * 100.0, y));
+    let a = (ty - y).atan2(tx - x);
+    for n in 0..3 {
+        if let Some(b) = new_ball(e) {
+            b.kind = K_TRI;
+            b.wait = 1;
+            b.cx = x;
+            b.cy = y;
+            b.vx = a.cos() * TRI_SPEED;
+            b.vy = a.sin() * TRI_SPEED;
+            b.r = TRI_RADIUS;
+            b.ang = n as f32 * 120.0;
+            b.dang = TRI_SPIN;
+            b.x = x + b.r * b.ang.to_radians().cos();
+            b.y = y + b.r * b.ang.to_radians().sin();
+            b.life = TRI_LIFE;
+            b.scale = TRI_SCALE;
+            b.dmg = TRI_DAMAGE;
+            b.range = 16.0;
+        }
+    }
+}
+
+/// （以前のジャンプ＋前）頭上に6個並べて、斜め前へ前進
 unsafe fn dark_row(e: usize, x: f32, y: f32, lr: f32) {
     let a = if lr > 0.0 { ROW_ANGLE } else { 180.0 - ROW_ANGLE };
     for n in 0..ROW_COUNT {
@@ -1047,46 +1101,45 @@ unsafe fn update_cross(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
 /// 横B: 少しあとに、ランダムな敵の位置に「ねんりき」→ 小さくなって消える瞬間に闇の爆発
 unsafe fn update_sideb(fighter: &mut L2CFighterCommon, e: usize) {
     let boma = fighter.module_accessor;
-    if SB_WAIT[e] > 0 {
-        SB_WAIT[e] -= 1;
-        if SB_WAIT[e] == 0 {
-            // ランダムな敵を選ぶ
-            let mut list: [(f32, f32); 8] = [(0.0, 0.0); 8];
-            let mut n = 0;
-            for i in 0..fighter_count() {
-                if let Some(tb) = fighter_at(i) {
-                    if is_enemy(e, i, tb) {
-                        list[n] = body_pos(tb);
-                        n += 1;
+    for k in 0..MAX_SB {
+        if SB_WAIT[e][k] > 0 {
+            SB_WAIT[e][k] -= 1;
+            if SB_WAIT[e][k] == 0 {
+                // ランダムな敵を選ぶ
+                let mut list: [(f32, f32); 8] = [(0.0, 0.0); 8];
+                let mut n = 0;
+                for i in 0..fighter_count() {
+                    if let Some(tb) = fighter_at(i) {
+                        if is_enemy(e, i, tb) {
+                            list[n] = body_pos(tb);
+                            n += 1;
+                        }
                     }
                 }
-            }
-            if n > 0 {
-                let pick = ((rand01() * n as f32) as usize).min(n - 1);
-                SB_X[e] = list[pick].0;
-                SB_Y[e] = list[pick].1;
-                if SB_EFF[e] != 0 {
-                    EffectModule::kill(boma, SB_EFF[e], false, false);
+                if n > 0 {
+                    let pick = ((rand01() * n as f32) as usize).min(n - 1);
+                    SB_X[e][k] = list[pick].0;
+                    SB_Y[e][k] = list[pick].1;
+                    SB_EFF[e][k] = EffectModule::req(boma, Hash40::new("mewtwo_nenriki"), &Vector3f { x: SB_X[e][k], y: SB_Y[e][k], z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, SIDEB_EFFECT_SCALE, 0, -1, false, 0) as u32;
+                    SB_T[e][k] = SIDEB_SHRINK;
                 }
-                SB_EFF[e] = EffectModule::req(boma, Hash40::new("mewtwo_nenriki"), &Vector3f { x: SB_X[e], y: SB_Y[e], z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, SIDEB_EFFECT_SCALE, 0, -1, false, 0) as u32;
-                SB_T[e] = SIDEB_SHRINK;
             }
         }
-    }
-    if SB_T[e] > 0 {
-        SB_T[e] -= 1;
-        let h = SB_EFF[e];
-        if h != 0 {
-            let sc = SIDEB_EFFECT_SCALE * SB_T[e] as f32 / SIDEB_SHRINK as f32;
-            EffectModule::set_rate(boma, h, SIDEB_EFFECT_RATE);
-            EffectModule::set_scale(boma, h, &Vector3f { x: sc, y: sc, z: sc });
-        }
-        if SB_T[e] == 0 {
+        if SB_T[e][k] > 0 {
+            SB_T[e][k] -= 1;
+            let h = SB_EFF[e][k];
             if h != 0 {
-                EffectModule::kill(boma, h, false, false);
-                SB_EFF[e] = 0;
+                let sc = SIDEB_EFFECT_SCALE * SB_T[e][k] as f32 / SIDEB_SHRINK as f32;
+                EffectModule::set_rate(boma, h, SIDEB_EFFECT_RATE);
+                EffectModule::set_scale(boma, h, &Vector3f { x: sc, y: sc, z: sc });
             }
-            explode(fighter, e, SB_X[e], SB_Y[e], SIDEB_DAMAGE, SIDEB_BLAST);
+            if SB_T[e][k] == 0 {
+                if h != 0 {
+                    EffectModule::kill(boma, h, false, false);
+                    SB_EFF[e][k] = 0;
+                }
+                explode(fighter, e, SB_X[e][k], SB_Y[e][k], SIDEB_DAMAGE, SIDEB_BLAST);
+            }
         }
     }
 }
@@ -1115,6 +1168,34 @@ unsafe fn dark_wave(fighter: &mut L2CFighterCommon, e: usize) {
             SHRINK_T[i] = SHRINK_TIME;
         }
     }
+}
+
+/// −ボタンが押された瞬間か（つながっているどのコントローラーでも）
+unsafe fn minus_pressed() -> bool {
+    let ids: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 0x20];
+    let mut pressed = false;
+    for (n, id) in ids.iter().enumerate() {
+        let mut down = false;
+        let mut st = skyline::nn::hid::NpadHandheldState::default();
+        if *id == 0x20 {
+            skyline::nn::hid::GetNpadHandheldState(&mut st, id);
+            down |= st.Buttons & MINUS_BIT != 0;
+        } else {
+            skyline::nn::hid::GetNpadFullKeyState(&mut st, id);
+            down |= st.Buttons & MINUS_BIT != 0;
+            let mut st2 = skyline::nn::hid::NpadHandheldState::default();
+            skyline::nn::hid::GetNpadJoyDualState(&mut st2, id);
+            down |= st2.Buttons & MINUS_BIT != 0;
+            let mut st3 = skyline::nn::hid::NpadHandheldState::default();
+            skyline::nn::hid::GetNpadJoyLeftState(&mut st3, id);
+            down |= st3.Buttons & MINUS_BIT != 0;
+        }
+        if down && !MINUS_PREV[n] {
+            pressed = true;
+        }
+        MINUS_PREV[n] = down;
+    }
+    pressed
 }
 
 /// 小さくなった敵の大きさを保つ・時間がたったら戻す
@@ -1270,7 +1351,19 @@ unsafe fn fly(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i32, m: 
         StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_FALL, false);
     }
     let teleport = m == hash40("special_hi") || m == hash40("special_air_hi") || m == hash40("special_hi_start") || m == hash40("special_air_hi_start");
-    let flying = !no_fly_status(st) && !teleport && !(st == *FIGHTER_STATUS_KIND_JUMP && ST_T[e] <= 12);
+    // ふっとび状態が終わったら、ダメージに応じてしばらく飛べない
+    let nofly = no_fly_status(st);
+    if WAS_NOFLY[e] && !nofly {
+        let dmg = DamageModule::damage(boma, 0);
+        NOFLY_T[e] = ((dmg - NOFLY_FROM).max(0.0) * NOFLY_PER_PERCENT) as i32;
+    }
+    WAS_NOFLY[e] = nofly;
+    if NOFLY_T[e] > 0 {
+        NOFLY_T[e] -= 1;
+        FLY_ACTIVE[e] = false;
+        return;
+    }
+    let flying = !nofly && !teleport && !(st == *FIGHTER_STATUS_KIND_JUMP && ST_T[e] <= 12);
     if !flying {
         FLY_ACTIVE[e] = false;
         return;
@@ -1425,9 +1518,22 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     }
     let charged = DARK_T[e] >= DARK_CHARGE;
 
-    // 左スティックが倒れていれば「左スティック（A）の技」、倒れていなければ「右スティックの技」とみなす
-    let main = (ControlModule::get_stick_x(boma).powi(2) + ControlModule::get_stick_y(boma).powi(2)).sqrt();
-    let cstick = main < MAIN_STICK_THRESHOLD;
+    // −ボタンでモードを切りかえ（頭の上の光: モード1 = 紫、モード2 = 青）
+    if minus_pressed() {
+        DARK_MODE = (DARK_MODE + 1) % 2;
+    }
+    if DARK_MODE != MODE_SHOWN[e] {
+        MODE_SHOWN[e] = DARK_MODE;
+        let h = EffectModule::req(boma, Hash40::new("sys_smash_flash"), &Vector3f { x, y: y + 30.0 * SCALE, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, 1.2, 0, -1, false, 0) as u32;
+        if h != 0 {
+            if DARK_MODE == 0 {
+                EffectModule::set_rgb(boma, h, 0.7, 0.2, 1.0);
+            } else {
+                EffectModule::set_rgb(boma, h, 0.2, 0.6, 1.0);
+            }
+        }
+    }
+    let cstick = DARK_MODE == 0; // モード1 = これまでの「右スティックの技」
 
     // 空中攻撃: チャージ中ならダーク技（右スティックとAボタンで別の技）
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && (started || new_motion) {
@@ -1437,6 +1543,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
             let mut recharge = 0;
             if m == hash40("attack_air_n") {
                 dark_nair(e, x, cy);
+                recharge = DARK_CHARGE - NAIR_RECHARGE;
             } else if m == hash40("attack_air_hi") {
                 if cstick {
                     dark_uair(e, x, y);
@@ -1477,8 +1584,14 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_lw") {
         MotionModule::set_rate(boma, DAIR_RATE);
         if DAIR_PENDING[e] {
-            // 元の空下の攻撃判定が出るフレームで撃つ
-            if mf >= DAIR_FIRE_FRAME {
+            // 遅くした空下の攻撃判定が、実際に出た瞬間に撃つ（出なかったときのため、フレームでも見る）
+            let mut hit = false;
+            for id in 0..4 {
+                if AttackModule::is_attack(boma, id, false) {
+                    hit = true;
+                }
+            }
+            if hit || mf >= DAIR_FIRE_FRAME + 6.0 {
                 DAIR_PENDING[e] = false;
                 dark_dair(e, x, y);
             }
@@ -1489,7 +1602,13 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
 
     // 横B: 少しあとに、ランダムな敵の位置で爆発
     if st == *FIGHTER_STATUS_KIND_SPECIAL_S && started {
-        SB_WAIT[e] = SIDEB_DELAY;
+        // 連打するたびに増える（空いている枠を使う）
+        for k in 0..MAX_SB {
+            if SB_WAIT[e][k] <= 0 && SB_T[e][k] <= 0 {
+                SB_WAIT[e][k] = SIDEB_DELAY;
+                break;
+            }
+        }
     }
 
     // 上B: テレポートで消えた瞬間に、一番近い敵へ小さいシャドーボール3発
@@ -1530,7 +1649,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                 } else if sy.abs() >= sx.abs() && sy > 0.5 {
                     dark_firework(e, x, y);
                 } else if sx.abs() > 0.5 && sx * lr > 0.0 {
-                    dark_row(e, x, y, lr);
+                    dark_tri(e, x, cy, lr);
                 } else if sx.abs() > 0.5 {
                     dark_snipe(e, x, y);
                 } else {
@@ -1575,7 +1694,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
         // レーザーの連続ヒット。最後の1発でふっとばす
         let done = LASER_SHOW - LASER_T[e];
         if LASER_T[e] == 1 {
-            laser_attack(fighter, e, LASER_FINISH_DAMAGE, 40, 80, 50);
+            laser_attack(fighter, e, LASER_FINISH_DAMAGE, 40, LASER_FINISH_KBG, LASER_FINISH_BKB);
         } else if done % LASER_HIT_EVERY == 0 {
             laser_attack(fighter, e, LASER_DAMAGE, 0, 10, 20);
         }
