@@ -1,26 +1,31 @@
 //! レイヴンビーク（ダークサムスの2番目のカラー = 内部値1）用プラグイン（raven_beak）
 //!
 //! 基本性能:
-//!   - 大きさ1.2倍 / 空中ジャンプが何回でもできる
+//!   - 大きさ1.2倍 / 空中ジャンプが何回でもできる（CPUはステージより下にいるときだけ）
 //!   - ダメージが100%を超えると、全身が青い炎に包まれる（倒されるまで続く）
+//!   - 連続で攻撃を受け続けた時間が1.4秒になると、無敵の残像を残して緊急離脱
+//!   - 空中回避の無敵が終わる少し前から0.2秒、透明になって無敵 / 地上の前後回避が2倍速（回避の間ずっと無敵）
+//!   - 横強・上強・空後・下スマの蹴りが当たると、斬撃の追加ダメージ
 //!
 //! 技:
-//!   下B : ボムの代わりに、アイテムの「十文字爆弾」を置く
+//!   下B : ボムの代わりに、6方向の弾が回りながら広がる弾幕（3回）
 //!   下強: 青い爆発が、前へまっすぐ連鎖していく
 //!   上強: 足を下ろした瞬間に、下強と同じ連鎖する爆発
-//!   空前: 小爆発に合わせて、最小溜めのビーム弾を前へ何発も撃つ
+//!   空前: 小爆発に合わせて、チャージショットの見た目の弾を前へ何発も撃つ
+//!   下スマ: すぐ近くに敵がいると、その横へ移動してから振る（上の敵には効かない）
 //!
 //! CPUが使うときだけ:
 //!   - 空中で何もしていないとき、攻撃に85%で空中回避 / 地上では85%でジャストシールド
+//!   - 空中で落ちているとき、離れた敵がいると、空前でけん制する
 //!   - ときどき「ブリンク強襲」: 今いる場所と敵の背後に交互に現れて（分身に見える）、敵の背後へ瞬間移動して殴る。
-//!     元いた場所には青い炎の残像が少し残る。青い炎に包まれていると、分身が1体増え、合図も短くなる
+//!     敵が空中にいれば空中に出る。元いた場所には青い炎の残像。青い炎のときは分身が1体増え、合図も短くなる
 
 #![allow(non_snake_case)]
 
-use smash::app::{self, lua_bind::*, sv_battle_object, ItemKind};
+use smash::app::{self, lua_bind::*, sv_battle_object};
 use smash::hash40;
 use smash::lib::lua_const::*;
-use smash::lua2cpp::L2CFighterCommon;
+use smash::lua2cpp::{L2CFighterCommon, L2CWeaponCommon};
 use smash::phx::{Hash40, Vector2f, Vector3f};
 use smash_script::*;
 use smashline::*;
@@ -33,8 +38,11 @@ const SETUP_FRAMES: i32 = 120;
 /// 青い炎: このダメージを超えると燃え始める（倒されるまで続く）
 const BURN_FROM: f32 = 100.0;
 const AURA_EFFECT: &str = "samusd_win3_aura";
-/// 炎を出す体の位置（足元からの高さ、大きさ1のとき）と大きさ
-const AURA_SPOTS: [(f32, f32, f32); 5] = [(0.0, 4.0, 2.0), (0.0, 10.0, 2.5), (0.0, 16.0, 2.2), (-3.0, 12.0, 1.8), (3.0, 12.0, 1.8)];
+/// 炎をくっつける体の骨と大きさ（アピールの演出と同じ骨）
+const AURA_BONES: [(&str, f32); 9] = [
+    ("hip", 2.5), ("clavicler", 2.0), ("claviclel", 2.0), ("kneer", 1.7), ("kneel", 1.7),
+    ("footr", 2.1), ("footl", 2.1), ("armr", 1.9), ("arml", 1.9),
+];
 
 /// 下強・上強: 連鎖する爆発
 const CHAIN_COUNT: i32 = 6;
@@ -45,12 +53,51 @@ const CHAIN_DAMAGE: f32 = 5.0;
 const CHAIN_SIZE: f32 = 9.0;
 const CHAIN_EFFECT: &str = "samusd_atk_bomb";
 
-/// 空前: 小爆発に合わせて撃つビーム弾
-const SHOT_EFFECT: &str = "samusd_cshot_hold";
-const SHOT_SCALE: f32 = 0.5;
+/// ビーム弾の見た目の候補（見比べモード）。弾を撃つたびに次の候補へ。頭の上の光の数 = 番号
+/// (エフェクトの名前, 大きさ)
+///   チャージショットの弾そのものの見た目は、演出データに名前が出てこないので、名前を推測した候補も入れている
+///   （名前がちがうと何も出ない）
+const SHOT_CANDIDATES: [(&str, f32); 5] = [
+    ("samusd_cshot_bullet", 0.4),
+    ("samusd_cshot_bullet_sub", 0.4),
+    ("samusd_cshot_shot", 0.8),
+    ("samusd_gbeam_flash_01", 0.8),
+    ("samusd_cshot_hold", 0.25),
+];
+const SHOT_COMPARE_MODE: bool = true;
+const SHOT_PICK: usize = 0;
 const SHOT_SPEED: f32 = 3.5;
 const SHOT_LIFE: i32 = 45;
 const SHOT_DAMAGE: f32 = 3.0;
+/// 下B: 6方向の弾が、出た場所を中心に回りながら広がる（Trevenant の空Nと同じ動き）。何回か出す
+const DOWNB_WAVES: i32 = 3;
+const DOWNB_WAVE_GAP: i32 = 40;
+const DOWNB_GROW: f32 = 1.4; // 1フレームに広がる量
+const DOWNB_SPIN: f32 = 1.5; // 1フレームに回る角度（度）
+const DOWNB_DAMAGE: f32 = 4.0;
+const DOWNB_LIFE: i32 = 120;
+/// 空中回避: このフレームから透明で無敵になる（回避の無敵が終わる少し前）
+const AIR_DODGE_HIDE_FROM: f32 = 24.0;
+
+/// 蹴りの追加ダメージ（斬撃）
+const KICK_SLASH_DAMAGE: f32 = 4.0;
+/// 下スマ: この距離の中に敵がいたら、その横へ移動する
+const DSMASH_REACH_X: f32 = 40.0;
+const DSMASH_REACH_Y: f32 = 15.0;
+const DSMASH_SIDE: f32 = 12.0;
+/// 緊急離脱: 連続で攻撃を受け続けた時間がこれを超えたら（84 = 1.4秒）。攻撃の間があいても、この時間以内なら続いているとみなす
+const ESCAPE_AFTER: i32 = 84;
+const ESCAPE_GAP: i32 = 30;
+const ESCAPE_DIST: f32 = 60.0;
+const ESCAPE_INVINCIBLE: i32 = 40;
+/// 空中回避: 透明で無敵になる時間（12 = 0.2秒）
+const AIR_DODGE_HIDE: i32 = 12;
+/// 地上の前後回避の速さ
+const ROLL_RATE: f32 = 2.0;
+/// CPU: 空中で落ちているとき、これより離れた敵に空前でけん制する（1フレームごとの確率）
+const CPU_FAIR_RANGE: f32 = 60.0;
+const CPU_FAIR_CHANCE: f32 = 0.04;
+const CPU_FAIR_COOLDOWN: i32 = 60;
 
 /// CPUの動き
 const CPU_AIR_DODGE_CHANCE: f32 = 0.85;
@@ -77,12 +124,13 @@ extern "C" {
 
 static mut SETUP_T: [i32; 8] = [0; 8];
 static mut PREV_ST: [i32; 8] = [-1; 8];
+static mut PREV_MOTION: [u64; 8] = [0; 8];
 static mut RAND_STATE: u32 = 0x1357_9bdf;
 static mut REMOTE_NEXT: [usize; 8] = [0; 8];
 static mut REMOTE_CLEAR: [[i32; 4]; 8] = [[0; 4]; 8];
 
 static mut BURNING: [bool; 8] = [false; 8];
-static mut AURA_EFF: [[u32; 5]; 8] = [[0; 5]; 8];
+static mut AURA_EFF: [[u32; 9]; 8] = [[0; 9]; 8];
 
 static mut CHAIN_DONE: [bool; 8] = [false; 8]; // この下強・上強で、もう連鎖を出したか
 const MAX_CHAIN: usize = 24;
@@ -92,11 +140,34 @@ static mut CH_X: [[f32; MAX_CHAIN]; 8] = [[0.0; MAX_CHAIN]; 8];
 static mut CH_Y: [[f32; MAX_CHAIN]; 8] = [[0.0; MAX_CHAIN]; 8];
 
 static mut FAIR_PREV_HIT: [bool; 8] = [false; 8];
-const MAX_SHOTS: usize = 24;
+const MAX_SHOTS: usize = 48;
 static mut SH_ON: [[bool; MAX_SHOTS]; 8] = [[false; MAX_SHOTS]; 8];
 static mut SH_X: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
 static mut SH_Y: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
 static mut SH_VX: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_VY: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_DMG: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_LIFE: [[i32; MAX_SHOTS]; 8] = [[0; MAX_SHOTS]; 8];
+static mut SH_CAND: [[usize; MAX_SHOTS]; 8] = [[0; MAX_SHOTS]; 8];
+static mut SH_WAIT: [[i32; MAX_SHOTS]; 8] = [[0; MAX_SHOTS]; 8];
+static mut SH_SPIRAL: [[bool; MAX_SHOTS]; 8] = [[false; MAX_SHOTS]; 8];
+static mut SH_CX: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_CY: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_R: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_ANG: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SH_DANG: [[f32; MAX_SHOTS]; 8] = [[0.0; MAX_SHOTS]; 8];
+static mut SPIN_DIR: [f32; 8] = [1.0; 8];
+static mut HIDE_DONE: [bool; 8] = [false; 8];
+static mut FAIR_STARTED: [bool; 8] = [false; 8];
+static mut CAND_NOW: [usize; 8] = [0; 8];
+static mut KICK_DONE: [bool; 8] = [false; 8];
+static mut HIT_STREAK: [i32; 8] = [0; 8];
+static mut HIT_GAP: [i32; 8] = [0; 8];
+static mut ESC_T: [i32; 8] = [0; 8];
+static mut HIDE_T: [i32; 8] = [0; 8];
+static mut PREV_ROLL: [bool; 8] = [false; 8];
+static mut CPU_FAIR_COOL: [i32; 8] = [0; 8];
+static mut CPU_FAIR_PENDING: [bool; 8] = [false; 8];
 static mut SH_T: [[i32; MAX_SHOTS]; 8] = [[0; MAX_SHOTS]; 8];
 static mut SH_EFF: [[u32; MAX_SHOTS]; 8] = [[0; MAX_SHOTS]; 8];
 
@@ -109,6 +180,7 @@ static mut BLINK_POS: [[(f32, f32); 3]; 8] = [[(0.0, 0.0); 3]; 8];
 static mut BLINK_N: [usize; 8] = [0; 8];
 static mut BLINK_LR: [f32; 8] = [1.0; 8];
 static mut DECOY_T: [i32; 8] = [0; 8];
+static mut BLINK_AIR: [bool; 8] = [false; 8];
 static mut DECOY_EFF: [u32; 8] = [0; 8];
 
 unsafe fn rand01() -> f32 {
@@ -223,27 +295,19 @@ unsafe fn any_hitbox(boma: *mut app::BattleObjectModuleAccessor) -> bool {
 }
 
 // ---- 青い炎 ----
+/// 体の骨にくっつけて出す（骨について動く）。消えていたら出し直す
 unsafe fn update_aura(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
-    let s = PostureModule::scale(boma);
-    let x = PostureModule::pos_x(boma);
-    let y = PostureModule::pos_y(boma);
-    let lr = PostureModule::lr(boma);
-    for (k, (ox, oy, sc)) in AURA_SPOTS.iter().enumerate() {
-        let px = x + ox * lr * s;
-        let py = y + oy * s;
-        let mut h = AURA_EFF[e][k];
+    let zero = Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+    for (k, (bone, sc)) in AURA_BONES.iter().enumerate() {
+        let h = AURA_EFF[e][k];
         if h == 0 || !EffectModule::is_exist_effect(boma, h) {
-            h = effect_at(boma, AURA_EFFECT, px, py, sc * s * 0.5);
-            AURA_EFF[e][k] = h;
-        }
-        if h != 0 {
-            EffectModule::set_pos(boma, h, &Vector3f { x: px, y: py, z: 0.0 });
+            AURA_EFF[e][k] = EffectModule::req_on_joint(boma, Hash40::new(AURA_EFFECT), Hash40::new(bone), &zero, &zero, *sc, &zero, &zero, false, 0, 0, 0) as u32;
         }
     }
 }
 
 unsafe fn kill_aura(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
-    for k in 0..5 {
+    for k in 0..AURA_BONES.len() {
         if AURA_EFF[e][k] != 0 {
             EffectModule::kill(boma, AURA_EFF[e][k], false, false);
             AURA_EFF[e][k] = 0;
@@ -290,21 +354,94 @@ unsafe fn update_chain(fighter: &mut L2CFighterCommon, e: usize) {
     }
 }
 
-// ---- 空前のビーム弾 ----
-unsafe fn fire_shot(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
-    let s = PostureModule::scale(boma);
-    let lr = PostureModule::lr(boma);
+// ---- ビーム弾 ----
+unsafe fn shot_effect(boma: *mut app::BattleObjectModuleAccessor, cand: usize, x: f32, y: f32) -> u32 {
+    let (name, sc) = SHOT_CANDIDATES[cand];
+    effect_at(boma, name, x, y, sc)
+}
+
+/// ビーム弾を1発（ang = 世界での向き、度）
+unsafe fn spawn_shot(boma: *mut app::BattleObjectModuleAccessor, e: usize, x: f32, y: f32, ang: f32, speed: f32, dmg: f32, life: i32) {
     for k in 0..MAX_SHOTS {
         if SH_ON[e][k] {
             continue;
         }
         SH_ON[e][k] = true;
-        SH_X[e][k] = PostureModule::pos_x(boma) + lr * 14.0 * s;
-        SH_Y[e][k] = PostureModule::pos_y(boma) + (8.0 + (rand01() * 2.0 - 1.0) * 3.0) * s;
-        SH_VX[e][k] = lr * SHOT_SPEED;
+        SH_X[e][k] = x;
+        SH_Y[e][k] = y;
+        SH_VX[e][k] = ang.to_radians().cos() * speed;
+        SH_VY[e][k] = ang.to_radians().sin() * speed;
+        SH_DMG[e][k] = dmg;
+        SH_LIFE[e][k] = life;
         SH_T[e][k] = 0;
-        SH_EFF[e][k] = effect_at(boma, SHOT_EFFECT, SH_X[e][k], SH_Y[e][k], SHOT_SCALE);
+        SH_WAIT[e][k] = 0;
+        SH_SPIRAL[e][k] = false;
+        SH_CAND[e][k] = if SHOT_COMPARE_MODE { CAND_NOW[e] } else { SHOT_PICK };
+        SH_EFF[e][k] = shot_effect(boma, SH_CAND[e][k], x, y);
         return;
+    }
+}
+
+/// 回りながら広がる弾を1発（wait フレーム後に現れる）
+unsafe fn spawn_spiral(e: usize, cx: f32, cy: f32, ang: f32, dang: f32, wait: i32) {
+    for k in 0..MAX_SHOTS {
+        if SH_ON[e][k] {
+            continue;
+        }
+        SH_ON[e][k] = true;
+        SH_SPIRAL[e][k] = true;
+        SH_WAIT[e][k] = wait;
+        SH_CX[e][k] = cx;
+        SH_CY[e][k] = cy;
+        SH_R[e][k] = 4.0;
+        SH_ANG[e][k] = ang;
+        SH_DANG[e][k] = dang;
+        SH_X[e][k] = cx;
+        SH_Y[e][k] = cy;
+        SH_VX[e][k] = 0.0;
+        SH_VY[e][k] = 0.0;
+        SH_DMG[e][k] = DOWNB_DAMAGE;
+        SH_LIFE[e][k] = DOWNB_LIFE;
+        SH_T[e][k] = 0;
+        SH_CAND[e][k] = if SHOT_COMPARE_MODE { CAND_NOW[e] } else { SHOT_PICK };
+        SH_EFF[e][k] = 0;
+        return;
+    }
+}
+
+/// 見比べモード: 撃つたびに次の候補へ。頭の上に番号の数だけ光る
+unsafe fn next_candidate(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    if !SHOT_COMPARE_MODE {
+        return;
+    }
+    CAND_NOW[e] = (CAND_NOW[e] + 1) % SHOT_CANDIDATES.len();
+    let s = PostureModule::scale(boma);
+    for n in 0..=CAND_NOW[e] {
+        effect_at(boma, "sys_smash_flash", PostureModule::pos_x(boma), PostureModule::pos_y(boma) + (26.0 + n as f32 * 5.0) * s, 0.3);
+    }
+}
+
+/// 空前: 前へ1発
+unsafe fn fire_shot(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    let s = PostureModule::scale(boma);
+    let lr = PostureModule::lr(boma);
+    let x = PostureModule::pos_x(boma) + lr * 14.0 * s;
+    let y = PostureModule::pos_y(boma) + (8.0 + (rand01() * 2.0 - 1.0) * 3.0) * s;
+    spawn_shot(boma, e, x, y, if lr > 0.0 { 0.0 } else { 180.0 }, SHOT_SPEED, SHOT_DAMAGE, SHOT_LIFE);
+}
+
+/// 下B: 6方向の弾が、出た場所を中心に回りながら広がる（何回か。回る向きは使うたびに入れかわる）
+unsafe fn fire_fan(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    next_candidate(boma, e);
+    let s = PostureModule::scale(boma);
+    let cx = PostureModule::pos_x(boma);
+    let cy = PostureModule::pos_y(boma) + 10.0 * s;
+    let dir = SPIN_DIR[e];
+    SPIN_DIR[e] = -dir;
+    for w in 0..DOWNB_WAVES {
+        for n in 0..6 {
+            spawn_spiral(e, cx, cy, n as f32 * 60.0 + w as f32 * 30.0, DOWNB_SPIN * dir, 1 + w * DOWNB_WAVE_GAP);
+        }
     }
 }
 
@@ -322,13 +459,33 @@ unsafe fn update_shots(fighter: &mut L2CFighterCommon, e: usize) {
         if !SH_ON[e][k] {
             continue;
         }
-        SH_T[e][k] += 1;
-        let (x, y, vx) = (SH_X[e][k], SH_Y[e][k], SH_VX[e][k]);
-        if SH_T[e][k] > SHOT_LIFE || wall_hit(boma, x, y, vx, 0.0) {
-            kill_shot(boma, e, k);
-            continue;
+        if SH_WAIT[e][k] > 0 {
+            SH_WAIT[e][k] -= 1;
+            if SH_WAIT[e][k] > 0 {
+                continue;
+            }
         }
-        SH_X[e][k] += vx;
+        SH_T[e][k] += 1;
+        let (x, y, vx, vy) = (SH_X[e][k], SH_Y[e][k], SH_VX[e][k], SH_VY[e][k]);
+        if SH_SPIRAL[e][k] {
+            // 回りながら広がる（壁は通りぬける）
+            if SH_T[e][k] > SH_LIFE[e][k] {
+                kill_shot(boma, e, k);
+                continue;
+            }
+            SH_R[e][k] += DOWNB_GROW;
+            SH_ANG[e][k] += SH_DANG[e][k];
+            SH_X[e][k] = SH_CX[e][k] + SH_R[e][k] * SH_ANG[e][k].to_radians().cos();
+            SH_Y[e][k] = SH_CY[e][k] + SH_R[e][k] * SH_ANG[e][k].to_radians().sin();
+        } else {
+            if SH_T[e][k] > SH_LIFE[e][k] || wall_hit(boma, x, y, vx, vy) {
+                kill_shot(boma, e, k);
+                continue;
+            }
+            SH_X[e][k] += vx;
+            SH_Y[e][k] += vy;
+        }
+        let (nx, ny) = (SH_X[e][k], SH_Y[e][k]);
         let mut hit = false;
         for i in 0..fighter_count() {
             if let Some(tb) = fighter_at(i) {
@@ -337,8 +494,8 @@ unsafe fn update_shots(fighter: &mut L2CFighterCommon, e: usize) {
                 }
                 let tx = PostureModule::pos_x(tb);
                 let ty = PostureModule::pos_y(tb) + 8.0 * PostureModule::scale(tb);
-                if (tx - SH_X[e][k]).powi(2) + (ty - y).powi(2) <= 9.0 * 9.0 {
-                    remote_attack(fighter, e, tx, ty, SHOT_DAMAGE, 361, 40, 25, 7.0);
+                if (tx - nx).powi(2) + (ty - ny).powi(2) <= 9.0 * 9.0 {
+                    remote_attack(fighter, e, tx, ty, SH_DMG[e][k], 361, 40, 25, 7.0);
                     hit = true;
                     break;
                 }
@@ -350,11 +507,45 @@ unsafe fn update_shots(fighter: &mut L2CFighterCommon, e: usize) {
         }
         let h = SH_EFF[e][k];
         if h == 0 || !EffectModule::is_exist_effect(boma, h) {
-            SH_EFF[e][k] = effect_at(boma, SHOT_EFFECT, SH_X[e][k], y, SHOT_SCALE);
+            SH_EFF[e][k] = shot_effect(boma, SH_CAND[e][k], nx, ny);
         } else {
-            EffectModule::set_pos(boma, h, &Vector3f { x: SH_X[e][k], y, z: 0.0 });
+            EffectModule::set_pos(boma, h, &Vector3f { x: nx, y: ny, z: 0.0 });
         }
     }
+}
+
+// ---- 蹴りの追加ダメージ・緊急離脱など ----
+unsafe fn is_being_hit(st: i32) -> bool {
+    [
+        *FIGHTER_STATUS_KIND_DAMAGE,
+        *FIGHTER_STATUS_KIND_DAMAGE_AIR,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY_ROLL,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY_METEOR,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY_REFLECT_LR,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY_REFLECT_U,
+        *FIGHTER_STATUS_KIND_DAMAGE_FLY_REFLECT_D,
+    ]
+    .contains(&st)
+}
+
+/// 無敵の残像を残して、ステージの真ん中寄りの上へ緊急離脱
+unsafe fn emergency_escape(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
+    let s = PostureModule::scale(boma);
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma);
+    if DECOY_EFF[e] != 0 {
+        EffectModule::kill(boma, DECOY_EFF[e], false, false);
+    }
+    DECOY_EFF[e] = effect_at(boma, AURA_EFFECT, x, y + 10.0 * s, 3.0 * s);
+    DECOY_T[e] = DECOY_TIME;
+    let dir = if x > 0.0 { -1.0 } else { 1.0 };
+    let nx = x + dir * ESCAPE_DIST;
+    let ny = y + ESCAPE_DIST * 0.6;
+    StatusModule::set_situation_kind(boma, app::SituationKind(*SITUATION_KIND_AIR), true);
+    PostureModule::set_pos(boma, &Vector3f { x: nx, y: ny, z: 0.0 });
+    StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_FALL, true);
+    ESC_T[e] = ESCAPE_INVINCIBLE;
 }
 
 // ---- CPUの動き ----
@@ -448,6 +639,34 @@ unsafe fn cpu_brain(boma: *mut app::BattleObjectModuleAccessor, e: usize, st: i3
     CPU_THREAT_PREV[e] = threat;
     CPU_HITBOX_PREV[e] = hitbox;
 
+    // 空中で落ちているとき、離れた敵がいたら、空前でけん制
+    if CPU_FAIR_COOL[e] > 0 {
+        CPU_FAIR_COOL[e] -= 1;
+    }
+    if BLINK_T[e] <= 0 && CPU_FAIR_COOL[e] <= 0 && air_idle(boma, st)
+        && KineticModule::get_sum_speed_y(boma, *KINETIC_ENERGY_RESERVE_ATTRIBUTE_MAIN) < 0.0
+    {
+        if let Some(tb) = nearest_enemy(e, x, y) {
+            let dx = PostureModule::pos_x(tb) - x;
+            if dx.abs() > CPU_FAIR_RANGE && rand01() < CPU_FAIR_CHANCE {
+                PostureModule::set_lr(boma, if dx > 0.0 { 1.0 } else { -1.0 });
+                PostureModule::update_rot_y_lr(boma);
+                StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_ATTACK_AIR, true);
+                CPU_FAIR_PENDING[e] = true;
+                CPU_FAIR_COOL[e] = CPU_FAIR_COOLDOWN;
+            }
+        }
+    }
+    // 空中攻撃に入ったら、空前の動きにする
+    if CPU_FAIR_PENDING[e] && st == *FIGHTER_STATUS_KIND_ATTACK_AIR {
+        CPU_FAIR_PENDING[e] = false;
+        if MotionModule::motion_kind(boma) != hash40("attack_air_f") {
+            MotionModule::change_motion(boma, Hash40::new("attack_air_f"), 0.0, 1.0, false, 0.0, false, false);
+        }
+    } else if CPU_FAIR_PENDING[e] && CPU_FAIR_COOL[e] < CPU_FAIR_COOLDOWN - 5 {
+        CPU_FAIR_PENDING[e] = false;
+    }
+
     // ブリンク強襲の合図。合図の瞬間に動ける状態でなければ捨てる
     if BLINK_T[e] <= 0 && rand01() < 1.0 / BLINK_EVERY && (ground_idle(boma, st) || air_idle(boma, st)) {
         start_blink(boma, e);
@@ -475,6 +694,14 @@ unsafe fn start_blink(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     BLINK_N[e] = if BURNING[e] { 3 } else { 2 };
     BLINK_LR[e] = if tx >= bx { 1.0 } else { -1.0 };
     BLINK_T[e] = if BURNING[e] { BLINK_TELL_BURNING } else { BLINK_TELL };
+    // 敵が空中にいるときは、こちらも空中扱いにする（地面に吸いつかないように）
+    if StatusModule::situation_kind(tb) == *SITUATION_KIND_AIR {
+        BLINK_AIR[e] = true;
+        StatusModule::set_situation_kind(boma, app::SituationKind(*SITUATION_KIND_AIR), true);
+        StatusModule::change_status_request_from_script(boma, *FIGHTER_STATUS_KIND_FALL, true);
+    } else {
+        BLINK_AIR[e] = false;
+    }
     // 元いた場所に、青い炎の残像
     if DECOY_EFF[e] != 0 {
         EffectModule::kill(boma, DECOY_EFF[e], false, false);
@@ -506,6 +733,9 @@ unsafe fn update_blink(fighter: &mut L2CFighterCommon, e: usize) {
     }
     // 合図おわり: 敵の背後に確定して、殴る
     let (bx, by) = BLINK_POS[e][1];
+    if BLINK_AIR[e] {
+        StatusModule::set_situation_kind(boma, app::SituationKind(*SITUATION_KIND_AIR), true);
+    }
     PostureModule::set_pos(boma, &Vector3f { x: bx, y: by, z: 0.0 });
     HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
     PostureModule::set_lr(boma, BLINK_LR[e]);
@@ -515,7 +745,7 @@ unsafe fn update_blink(fighter: &mut L2CFighterCommon, e: usize) {
     let hy = by + 9.0 * s;
     effect_at(boma, CHAIN_EFFECT, hx, hy, 1.6);
     remote_attack(fighter, e, hx, hy, BLINK_DAMAGE, 361, BLINK_KBG, BLINK_BKB, 11.0);
-    let grounded = StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
+    let grounded = !BLINK_AIR[e] && StatusModule::situation_kind(boma) == *SITUATION_KIND_GROUND;
     let next = if grounded { *FIGHTER_STATUS_KIND_ATTACK_S3 } else { *FIGHTER_STATUS_KIND_ATTACK_AIR };
     StatusModule::change_status_request_from_script(boma, next, true);
 }
@@ -551,6 +781,12 @@ unsafe extern "C" fn samusd_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY || st == *FIGHTER_STATUS_KIND_STANDBY {
         BURNING[e] = false;
         kill_aura(boma, e);
+        if HIDE_T[e] > 0 {
+            HIDE_T[e] = 0;
+            VisibilityModule::set_whole(boma, true);
+        }
+        HIT_STREAK[e] = 0;
+        ESC_T[e] = 0;
         if BLINK_T[e] > 0 {
             BLINK_T[e] = 0;
             HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
@@ -559,7 +795,10 @@ unsafe extern "C" fn samusd_frame(fighter: &mut L2CFighterCommon) {
     }
 
     // 空中ジャンプが何回でもできる（使った回数を、地上ジャンプ1回分に戻し続ける）
-    if StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR && WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT) > 1 {
+    // CPUは上へ飛び続けてしまうので、ステージより下（高さ0より下）にいるときだけ
+    let cpu = is_cpu(e);
+    let allow_jump = !cpu || PostureModule::pos_y(boma) < 0.0;
+    if allow_jump && StatusModule::situation_kind(boma) == *SITUATION_KIND_AIR && WorkModule::get_int(boma, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT) > 1 {
         WorkModule::set_int(boma, 1, *FIGHTER_INSTANCE_WORK_ID_INT_JUMP_COUNT);
     }
 
@@ -588,28 +827,121 @@ unsafe extern "C" fn samusd_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_f") {
         let hit = any_hitbox(boma);
         if hit && !FAIR_PREV_HIT[e] {
+            // チャージショットの見た目の弾を、自分で動かして撃つ（空前を出すたびに、見た目の候補を次へ）
+            if !FAIR_STARTED[e] {
+                FAIR_STARTED[e] = true;
+                next_candidate(boma, e);
+            }
             fire_shot(boma, e);
         }
         FAIR_PREV_HIT[e] = hit;
     } else {
         FAIR_PREV_HIT[e] = false;
+        FAIR_STARTED[e] = false;
     }
 
-    // 下B: ボムを消して、十文字爆弾を置く
-    if st == *FIGHTER_STATUS_KIND_SPECIAL_LW {
-        let bomb = *FIGHTER_SAMUSD_GENERATE_ARTICLE_BOMB;
-        if ArticleModule::get_active_num(boma, bomb) > 0 {
-            ArticleModule::remove_exist(boma, bomb, app::ArticleOperationTarget(*ARTICLE_OPE_TARGET_ALL));
+    // 下B: ボムを消して、回りながら広がる弾幕
+    //   （下Bはダークサムス専用の状態で動くことがあるので、状態ではなく動きの名前で見分ける）
+    let downb = m == hash40("special_lw") || m == hash40("special_air_lw");
+    if downb && (m != PREV_MOTION[e]) {
+        fire_fan(boma, e);
+    }
+    let bomb = *FIGHTER_SAMUSD_GENERATE_ARTICLE_BOMB;
+    if ArticleModule::get_active_num(boma, bomb) > 0 {
+        ArticleModule::remove_exist(boma, bomb, app::ArticleOperationTarget(*ARTICLE_OPE_TARGET_ALL));
+    }
+    PREV_MOTION[e] = m;
+
+    // 蹴り（横強・上強・空後・下スマ）が当たったら、斬撃の追加ダメージ（1回の攻撃につき1回）
+    let kick = st == *FIGHTER_STATUS_KIND_ATTACK_S3
+        || st == *FIGHTER_STATUS_KIND_ATTACK_HI3
+        || st == *FIGHTER_STATUS_KIND_ATTACK_LW4
+        || (st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_b"));
+    if started {
+        KICK_DONE[e] = false;
+    }
+    if kick && !KICK_DONE[e] && AttackModule::is_infliction_status(boma, *COLLISION_KIND_MASK_HIT) {
+        KICK_DONE[e] = true;
+        let (x, y) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma));
+        if let Some(tb) = nearest_enemy(e, x, y) {
+            DamageModule::add_damage(tb, KICK_SLASH_DAMAGE, 0);
+            let ty = PostureModule::pos_y(tb) + 8.0 * PostureModule::scale(tb);
+            effect_at(boma, "sys_attack_arc", PostureModule::pos_x(tb), ty, 1.0);
         }
-        if started && !ItemModule::is_have_item(boma, 0) {
-            ItemModule::have_item(boma, ItemKind(*ITEM_KIND_CROSSBOMB), 0, 0, false, false);
-            if ItemModule::is_have_item(boma, 0) {
-                ItemModule::drop_item(boma, 0.0, 0.0, 0);
+    }
+
+    // 下スマ: すぐ近くに敵がいたら、その横へ移動してから振る（上の敵には効かない）
+    if st == *FIGHTER_STATUS_KIND_ATTACK_LW4 && started {
+        let (x, y) = (PostureModule::pos_x(boma), PostureModule::pos_y(boma));
+        if let Some(tb) = nearest_enemy(e, x, y) {
+            let (tx, ty) = (PostureModule::pos_x(tb), PostureModule::pos_y(tb));
+            let dx = tx - x;
+            if dx.abs() <= DSMASH_REACH_X && (ty - y).abs() <= DSMASH_REACH_Y {
+                let side = if dx > 0.0 { -1.0 } else { 1.0 };
+                let s = PostureModule::scale(boma);
+                let nx = tx + side * DSMASH_SIDE * s;
+                if !wall_hit(boma, x, y + 5.0, nx - x, 0.0) {
+                    PostureModule::set_pos(boma, &Vector3f { x: nx, y, z: 0.0 });
+                }
             }
         }
     }
 
-    if is_cpu(e) {
+    // 緊急離脱: 連続で攻撃を受け続けた時間を数える（間があいても ESCAPE_GAP 以内なら続いている）
+    if is_being_hit(st) {
+        HIT_STREAK[e] += 1;
+        HIT_GAP[e] = 0;
+    } else if HIT_STREAK[e] > 0 {
+        HIT_GAP[e] += 1;
+        HIT_STREAK[e] += 1;
+        if HIT_GAP[e] > ESCAPE_GAP {
+            HIT_STREAK[e] = 0;
+            HIT_GAP[e] = 0;
+        }
+    }
+    if HIT_STREAK[e] >= ESCAPE_AFTER && is_being_hit(st) {
+        HIT_STREAK[e] = 0;
+        HIT_GAP[e] = 0;
+        emergency_escape(boma, e);
+    }
+    if ESC_T[e] > 0 {
+        ESC_T[e] -= 1;
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_XLU), 0);
+        if ESC_T[e] == 0 {
+            HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
+        }
+    }
+
+    // 空中回避: 最初の0.2秒は透明で無敵
+    if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR {
+        if started {
+            HIDE_DONE[e] = false;
+        }
+        if !HIDE_DONE[e] && MotionModule::frame(boma) >= AIR_DODGE_HIDE_FROM {
+            HIDE_DONE[e] = true;
+            HIDE_T[e] = AIR_DODGE_HIDE;
+        }
+    }
+    if HIDE_T[e] > 0 {
+        HIDE_T[e] -= 1;
+        VisibilityModule::set_whole(boma, false);
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_XLU), 0);
+        if HIDE_T[e] == 0 {
+            VisibilityModule::set_whole(boma, true);
+            HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
+        }
+    }
+
+    // 地上の前後回避: 2倍速。速くなって無敵が短くなる分、回避の間ずっと無敵
+    if st == *FIGHTER_STATUS_KIND_ESCAPE_F || st == *FIGHTER_STATUS_KIND_ESCAPE_B {
+        MotionModule::set_rate(boma, ROLL_RATE);
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_XLU), 0);
+    } else if PREV_ROLL[e] {
+        HitModule::set_whole(boma, app::HitStatus(*HIT_STATUS_NORMAL), 0);
+    }
+    PREV_ROLL[e] = st == *FIGHTER_STATUS_KIND_ESCAPE_F || st == *FIGHTER_STATUS_KIND_ESCAPE_B;
+
+    if cpu {
         let x = PostureModule::pos_x(boma);
         let y = PostureModule::pos_y(boma);
         cpu_brain(boma, e, st, x, y);
@@ -619,9 +951,38 @@ unsafe extern "C" fn samusd_frame(fighter: &mut L2CFighterCommon) {
     update_shots(fighter, e);
 }
 
+/// レイヴンビークのものか（持ち主のカラーで見分ける）
+unsafe fn owner_entry(weapon: &mut L2CWeaponCommon) -> Option<usize> {
+    let wb = weapon.module_accessor;
+    let owner_id = WorkModule::get_int(wb, *WEAPON_INSTANCE_WORK_ID_INT_LINK_OWNER) as u32;
+    if !sv_battle_object::is_active(owner_id) {
+        return None;
+    }
+    let owner = sv_battle_object::module_accessor(owner_id);
+    if owner.is_null() || WorkModule::get_int(owner, *FIGHTER_INSTANCE_WORK_ID_INT_COLOR) != RAVEN_COLOR {
+        return None;
+    }
+    let oe = WorkModule::get_int(owner, *FIGHTER_INSTANCE_WORK_ID_INT_ENTRY_ID);
+    if oe < 0 || oe >= 8 { None } else { Some(oe as usize) }
+}
+
+/// 下Bのボム: レイヴンビークのものなら、見えなくして遠くへ送る（念のため）
+unsafe extern "C" fn bomb_frame(weapon: &mut L2CWeaponCommon) {
+    if owner_entry(weapon).is_none() {
+        return;
+    }
+    let wb = weapon.module_accessor;
+    VisibilityModule::set_whole(wb, false);
+    AttackModule::clear_all(wb);
+    PostureModule::set_pos(wb, &Vector3f { x: 0.0, y: -3000.0, z: 0.0 });
+}
+
 #[skyline::main(name = "raven_beak")]
 pub fn main() {
     Agent::new("samusd")
         .on_line(Main, samusd_frame)
+        .install();
+    Agent::new("samusd_bomb")
+        .on_line(Main, bomb_frame)
         .install();
 }

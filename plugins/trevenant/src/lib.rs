@@ -163,6 +163,8 @@ const NB_LIFE_MUL_EVERY: i32 = 2; // この数のフレームに1回、残り時
 const MINUS_BIT: u64 = 1 << 11;
 /// 1回倒されたら終わり: 2回目以降は、復活するたびに場外の遠くへ送って、すぐまた倒れるようにする
 const ONE_LIFE: bool = true;
+/// 試合が始まってからこのフレームの間は、倒されても「1回倒された」に数えない（1200 = 20秒）
+const ONE_LIFE_GRACE: i32 = 1200;
 /// ダメージが多いほど、ふっとばされたあと飛べるようになるまでの時間がのびる
 /// （NOFLY_FROM% を超えた分 × NOFLY_PER_PERCENT フレーム）
 const NOFLY_FROM: f32 = 50.0;
@@ -363,6 +365,7 @@ static mut SB_Y: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
 static mut SB_EFF: [[u32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
 static mut NOFLY_T: [i32; 8] = [0; 8];
 static mut DIED_ONCE: [bool; 8] = [false; 8];
+static mut MATCH_T: [i32; 8] = [0; 8];
 static mut WAVE_T: [i32; 8] = [0; 8];
 static mut WAVE_EFF: [u32; 8] = [0; 8];
 static mut ROOT_PENDING: [bool; 8] = [false; 8];
@@ -1550,6 +1553,12 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
         || (WorkModule::get_float(boma, *FIGHTER_INSTANCE_WORK_ID_FLOAT_INIT_SCALE) - SCALE).abs() > 0.001
     {
         SETUP_T[e] = 0;
+        // 新しい試合: 「1回倒された」を消して、試合の経過時間を数え直す
+        DIED_ONCE[e] = false;
+        MATCH_T[e] = 0;
+    }
+    if MATCH_T[e] < ONE_LIFE_GRACE {
+        MATCH_T[e] += 1;
     }
     if SETUP_T[e] < SETUP_FRAMES {
         SETUP_T[e] += 1;
@@ -1577,7 +1586,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ENTRY {
         DIED_ONCE[e] = false;
     }
-    if st == *FIGHTER_STATUS_KIND_DEAD {
+    if st == *FIGHTER_STATUS_KIND_DEAD && MATCH_T[e] >= ONE_LIFE_GRACE {
         DIED_ONCE[e] = true;
     }
     if ONE_LIFE && DIED_ONCE[e] && st != *FIGHTER_STATUS_KIND_DEAD && st != *FIGHTER_STATUS_KIND_STANDBY {
