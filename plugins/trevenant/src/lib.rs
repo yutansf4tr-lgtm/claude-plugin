@@ -18,9 +18,9 @@
 //!   下B : 溜め（元の下Bを0.5倍速）のあと、目から前へまっすぐ貫通レーザー
 //!   空中でつかみ: 小さいダークボール10個が、敵の方へなだれのように降りかかる（爆発）
 //!   空中で下アピール: 真上にダークボールを打ち上げたあと、ステージの地面があるところへダークボールが降り注ぐ（屋根の下は安全）
-//!   空中で上アピール: 巨大な「ねんりき」の波動がまわりに広がり、触れた敵は小さくなる（時間で戻る）
+//!   空中で上アピール: 自分を中心にねんりきで溜め、1秒後に巨大な波動（30ダメージ。シールドや回避で防げる）
 //!   ジャンプボタン: そのまま = 回転弾幕 / 下 = 4方向を45度ずつ回して6回（6秒でまたチャージ） / 上 = 花火 /
-//!     前 = 大きい玉3個が回りながら敵の方へ / 後 = 広い範囲のランダムな位置から敵を狙う速い玉
+//!     前 = 大きい玉3個が回りながら敵の方へ / 後 = まわりに10個並べて広がる
 //!   空上A: 大きい玉4個の衛星 / 空下A: 枝分かれしながら下へ伸びる根っこ
 //!   横B: 20フレーム後、ランダムな敵の位置でねんりきが縮み、闇の爆発
 //!   上B: テレポートで消えた瞬間に、一番近い敵へ小さいシャドーボール3発
@@ -65,7 +65,12 @@ const NAIR_GROW: f32 = 0.9; // 1フレームに広がる量
 const NAIR_SPIN: f32 = 0.8; // 1フレームに回る角度（度）
 const NAIR_LIFE: i32 = 240;
 const NAIR_START_STEP: f32 = 20.0;
-const NAIR_RECHARGE: i32 = 240; // 4秒でまたチャージ // 1回使うたびに、次の開始角度をこれだけずらす
+const NAIR_RECHARGE: i32 = 180; // 3秒でまたチャージ
+/// 空N（モード2）: 右回りと左回りの輪が重なって交差しながら広がる
+const NAIR2_SCALE: f32 = 1.2;
+const NAIR2_GROW: f32 = 1.1;
+const NAIR2_SPIN: f32 = 1.0;
+const NAIR2_WAVE_GAP: i32 = 50; // 1回使うたびに、次の開始角度をこれだけずらす
 const NAIR_DAMAGE: f32 = 3.0;
 
 /// 空上（迫撃砲）
@@ -79,13 +84,14 @@ const UAIR_BLAST: f32 = 16.0;
 /// 空前
 const FAIR_SCALE: f32 = 0.7;
 const FAIR_SPEED: f32 = 3.5;
-const FAIR_LIFE: i32 = 150;
+const FAIR_LIFE: i32 = 50;
 const FAIR_DAMAGE: f32 = 4.0;
-const FAIR_RECHARGE: i32 = 120; // 使ったあと、これだけのフレームでまたチャージされる
+const FAIR_RECHARGE: i32 = 60; // 使ったあと、これだけのフレームでまたチャージされる
 /// 空前（Aボタン）: 5個縦に並んだ玉の壁が、まっすぐ進む（相手や地形を貫通）
 const FAIR_WALL_SPEED: f32 = 1.0;
 const FAIR_WALL_GAP: f32 = 12.0;
-const FAIR_WALL_LIFE: i32 = 90;
+const FAIR_WALL_LIFE: i32 = 270;
+const FAIR_WALL_RECHARGE: i32 = 120; // 2秒でまたチャージ
 const FAIR_WALL_DAMAGE: f32 = 5.0;
 
 /// 空後
@@ -97,7 +103,8 @@ const BAIR_GRAVITY: f32 = 0.12;
 const BAIR_BOUNCES: i32 = 8;
 const BAIR_LIFE: i32 = 300;
 const BAIR_DAMAGE: f32 = 5.0;
-const BAIR_RECHARGE: i32 = 180; // 右スティックの空後: 3秒でまたチャージ
+const BAIR_RECHARGE: i32 = 120; // 跳ね返る3個: 2秒でまたチャージ
+const HOMING_RECHARGE: i32 = 180; // 追いかける玉: 3秒でまたチャージ
 /// 空後（Aボタン）: ゆっくり加速しながら敵を追いかける玉
 const HOMING_SCALE: f32 = 1.5;
 const HOMING_ACCEL: f32 = 0.06;
@@ -118,9 +125,9 @@ const DAIR_SHARD_DAMAGE: f32 = 6.0;
 const DAIR_RECHARGE: i32 = 180; // 3秒でまたチャージ
 
 /// ジャンプボタン（X）: 真上から向いている方へ25度ずつ回しながら、小さい弾をたくさん
-const SPIRAL_COUNT: i32 = 60;
-const SPIRAL_GAP: i32 = 3;
-const SPIRAL_STEP: f32 = 25.0;
+const SPIRAL_COUNT: i32 = 90;
+const SPIRAL_GAP: i32 = 2;
+const SPIRAL_STEP: f32 = 18.0;
 const SPIRAL_SPEED: f32 = 1.6;
 const SPIRAL_SCALE: f32 = 0.9;
 const SPIRAL_DAMAGE: f32 = 3.0;
@@ -128,7 +135,7 @@ const SPIRAL_DAMAGE: f32 = 3.0;
 const CROSS_WAVES: i32 = 6;
 const CROSS_GAP: i32 = 20;
 const CROSS_SPEED: f32 = 2.2;
-const CROSS_SCALE: f32 = 1.0;
+const CROSS_SCALE: f32 = 1.3;
 const CROSS_DAMAGE: f32 = 4.0;
 const CROSS_RECHARGE: i32 = 360; // 6秒でまたチャージ
 
@@ -229,9 +236,20 @@ const RAIN_SCALE: f32 = 1.3;
 const RAIN_DAMAGE: f32 = 9.0;
 const RAIN_BLAST: f32 = 14.0;
 
+/// ジャンプ＋後: まわりに36度ずつ10個並べ、少し止まってから、それぞれの方向へまっすぐ広がる（貫通）
+const RING_COUNT: i32 = 10;
+const RING_RADIUS: f32 = 20.0;
+const RING_HOLD: i32 = 15;
+const RING_SPEED: f32 = 2.5;
+const RING_SCALE: f32 = 1.0;
+const RING_DAMAGE: f32 = 6.0;
+const RING_RECHARGE: i32 = 60; // 1秒でまたチャージ
+/// 空中で上アピール: ねんりきで溜めてから（自分を中心に縮んでいく）、巨大な波動。シールドや回避で防げる
+const WAVE_CHARGE: i32 = 60;
+const WAVE_DAMAGE: f32 = 30.0;
 /// 空中で上アピール: 巨大なねんりきの波動（触れた敵を小さくする）
 const WAVE_EFFECT: &str = "mewtwo_nenriki";
-const WAVE_SCALE: f32 = 1.8;
+const WAVE_SCALE: f32 = 2.5;
 const WAVE_RADIUS: f32 = 70.0;
 const SHRINK_MUL: f32 = 0.5;
 const SHRINK_TIME: i32 = 600; // 10秒
@@ -341,6 +359,9 @@ static mut SB_X: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
 static mut SB_Y: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
 static mut SB_EFF: [[u32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
 static mut NOFLY_T: [i32; 8] = [0; 8];
+static mut WAVE_T: [i32; 8] = [0; 8];
+static mut WAVE_EFF: [u32; 8] = [0; 8];
+static mut ROOT_PENDING: [bool; 8] = [false; 8];
 static mut WAS_NOFLY: [bool; 8] = [false; 8];
 static mut NB_TICK: [u32; 64] = [0; 64];
 static mut SE_CD: [i32; 8] = [0; 8];
@@ -565,7 +586,7 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
         let mut shards = false;
         match b.kind {
             K_SPIRAL => {
-                b.r += NAIR_GROW;
+                b.r += if b.grav != 0.0 { b.grav } else { NAIR_GROW };
                 b.ang += b.dang;
                 b.x = b.cx + b.r * b.ang.to_radians().cos();
                 b.y = b.cy + b.r * b.ang.to_radians().sin();
@@ -784,6 +805,54 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
 }
 
 // ---- 各ダーク技 ----
+/// 空N（モード2）: 右回りと左回りの輪が、重なって交差しながら広がる
+unsafe fn dark_nair2(e: usize, x: f32, y: f32) {
+    let start = NAIR_START[e];
+    NAIR_START[e] = (start + NAIR_START_STEP) % 360.0;
+    for w in 0..NAIR_WAVES {
+        for dir in [-1.0f32, 1.0] {
+            for n in 0..6 {
+                if let Some(b) = new_ball(e) {
+                    b.kind = K_SPIRAL;
+                    b.wait = w * NAIR2_WAVE_GAP + 1;
+                    b.cx = x;
+                    b.cy = y;
+                    b.x = x;
+                    b.y = y;
+                    b.r = 4.0;
+                    b.ang = start + n as f32 * 60.0 + if dir > 0.0 { 30.0 } else { 0.0 };
+                    b.dang = NAIR2_SPIN * dir;
+                    b.grav = NAIR2_GROW;
+                    b.life = NAIR_LIFE;
+                    b.scale = NAIR2_SCALE;
+                    b.dmg = NAIR_DAMAGE;
+                    b.range = 9.0;
+                }
+            }
+        }
+    }
+}
+
+/// ジャンプ＋後: まわりに36度ずつ並べて、少し止まってから広がる
+unsafe fn dark_ring(e: usize, x: f32, y: f32) {
+    for n in 0..RING_COUNT {
+        let a = n as f32 * 360.0 / RING_COUNT as f32;
+        if let Some(b) = new_ball(e) {
+            b.kind = K_STRAIGHT;
+            b.pierce = true;
+            b.wait = 1;
+            b.hold = RING_HOLD;
+            b.x = x + RING_RADIUS * a.to_radians().cos();
+            b.y = y + RING_RADIUS * a.to_radians().sin();
+            b.vx = a.to_radians().cos() * RING_SPEED;
+            b.vy = a.to_radians().sin() * RING_SPEED;
+            b.life = RING_HOLD + 120;
+            b.scale = RING_SCALE;
+            b.dmg = RING_DAMAGE;
+            b.range = 6.0 + 4.0 * RING_SCALE;
+        }
+    }
+}
 unsafe fn dark_nair(e: usize, x: f32, y: f32) {
     let dir = NAIR_DIR[e];
     NAIR_DIR[e] = -dir;
@@ -1146,27 +1215,42 @@ unsafe fn update_sideb(fighter: &mut L2CFighterCommon, e: usize) {
 
 /// 空中で上アピール: 巨大なねんりきの波動。範囲の敵を小さくする
 unsafe fn dark_wave(fighter: &mut L2CFighterCommon, e: usize) {
+    // 溜め始め: 自分を中心に、ねんりきのエフェクトが縮んでいく
     let boma = fighter.module_accessor;
     let x = PostureModule::pos_x(boma);
     let y = PostureModule::pos_y(boma) + 10.0 * SCALE;
-    EffectModule::req(boma, Hash40::new(WAVE_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, WAVE_SCALE, 0, -1, false, 0);
-    flash(boma, x, y, 0.7, true);
-    for i in 0..fighter_count() {
-        let tb = match fighter_at(i) {
-            Some(tb) => tb,
-            None => continue,
-        };
-        if !is_enemy(e, i, tb) {
-            continue;
+    if WAVE_EFF[e] != 0 {
+        EffectModule::kill(boma, WAVE_EFF[e], false, false);
+    }
+    WAVE_EFF[e] = EffectModule::req(boma, Hash40::new(WAVE_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, WAVE_SCALE, 0, -1, false, 0) as u32;
+    WAVE_T[e] = WAVE_CHARGE;
+}
+
+/// 上アピールの溜め → 巨大な波動（30ダメージ。シールドや回避で防げる）
+unsafe fn update_wave(fighter: &mut L2CFighterCommon, e: usize) {
+    if WAVE_T[e] <= 0 {
+        return;
+    }
+    let boma = fighter.module_accessor;
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma) + 10.0 * SCALE;
+    WAVE_T[e] -= 1;
+    let h = WAVE_EFF[e];
+    if h != 0 {
+        let sc = WAVE_SCALE * WAVE_T[e] as f32 / WAVE_CHARGE as f32;
+        EffectModule::set_pos(boma, h, &Vector3f { x, y, z: 0.0 });
+        EffectModule::set_rate(boma, h, SIDEB_EFFECT_RATE);
+        EffectModule::set_scale(boma, h, &Vector3f { x: sc, y: sc, z: sc });
+    }
+    if WAVE_T[e] == 0 {
+        if h != 0 {
+            EffectModule::kill(boma, h, false, false);
+            WAVE_EFF[e] = 0;
         }
-        let (tx, ty) = body_pos(tb);
-        if (tx - x).powi(2) + (ty - y).powi(2) <= WAVE_RADIUS * WAVE_RADIUS {
-            let i = i as usize;
-            if SHRINK_T[i] <= 0 {
-                SHRINK_BASE[i] = PostureModule::scale(tb);
-            }
-            SHRINK_T[i] = SHRINK_TIME;
-        }
+        // 巨大な波動: 見た目と、本物の攻撃判定（シールド・回避がそのまま効く）
+        EffectModule::req(boma, Hash40::new(WAVE_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, WAVE_SCALE * 1.5, 0, -1, false, 0);
+        flash(boma, x, y, 1.0, true);
+        remote_attack(fighter, e, x, y, WAVE_DAMAGE, 361, 60, 60, WAVE_RADIUS);
     }
 }
 
@@ -1538,11 +1622,16 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     // 空中攻撃: チャージ中ならダーク技（右スティックとAボタンで別の技）
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && (started || new_motion) {
         DAIR_PENDING[e] = false;
+        ROOT_PENDING[e] = false;
         if charged {
             let mut used = true;
             let mut recharge = 0;
             if m == hash40("attack_air_n") {
-                dark_nair(e, x, cy);
+                if cstick {
+                    dark_nair(e, x, cy);
+                } else {
+                    dark_nair2(e, x, cy);
+                }
                 recharge = DARK_CHARGE - NAIR_RECHARGE;
             } else if m == hash40("attack_air_hi") {
                 if cstick {
@@ -1556,6 +1645,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                     recharge = DARK_CHARGE - FAIR_RECHARGE;
                 } else {
                     dark_fair_wall(e, x, cy, lr);
+                    recharge = DARK_CHARGE - FAIR_WALL_RECHARGE;
                 }
             } else if m == hash40("attack_air_b") {
                 if cstick {
@@ -1563,6 +1653,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                     recharge = DARK_CHARGE - BAIR_RECHARGE;
                 } else {
                     dark_bair_homing(e, x, cy, lr);
+                    recharge = DARK_CHARGE - HOMING_RECHARGE;
                 }
             } else if m == hash40("attack_air_lw") {
                 if cstick {
@@ -1570,7 +1661,8 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                     DAIR_PENDING[e] = true;
                     recharge = DARK_CHARGE - DAIR_RECHARGE;
                 } else {
-                    dark_root(e, x, y);
+                    // 根っこも、攻撃判定が出るタイミングに合わせる
+                    ROOT_PENDING[e] = true;
                 }
             } else {
                 used = false;
@@ -1583,7 +1675,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     // 空下: いつもとても遅い。ダーク技は攻撃判定が出た瞬間に撃つ
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_lw") {
         MotionModule::set_rate(boma, DAIR_RATE);
-        if DAIR_PENDING[e] {
+        if DAIR_PENDING[e] || ROOT_PENDING[e] {
             // 遅くした空下の攻撃判定が、実際に出た瞬間に撃つ（出なかったときのため、フレームでも見る）
             let mut hit = false;
             for id in 0..4 {
@@ -1592,12 +1684,18 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                 }
             }
             if hit || mf >= DAIR_FIRE_FRAME + 6.0 {
+                if DAIR_PENDING[e] {
+                    dark_dair(e, x, y);
+                } else {
+                    dark_root(e, x, y);
+                }
                 DAIR_PENDING[e] = false;
-                dark_dair(e, x, y);
+                ROOT_PENDING[e] = false;
             }
         }
     } else {
         DAIR_PENDING[e] = false;
+        ROOT_PENDING[e] = false;
     }
 
     // 横B: 少しあとに、ランダムな敵の位置で爆発
@@ -1651,7 +1749,8 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                 } else if sx.abs() > 0.5 && sx * lr > 0.0 {
                     dark_tri(e, x, cy, lr);
                 } else if sx.abs() > 0.5 {
-                    dark_snipe(e, x, y);
+                    dark_ring(e, x, cy);
+                    DARK_T[e] = DARK_CHARGE - RING_RECHARGE;
                 } else {
                     dark_spiral(e, x, cy, lr);
                 }
@@ -1706,7 +1805,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     }
 
     // 空中回避: 出した瞬間に、左右の位置を反転（x → -x）。空中回避はすぐまた使える
-    if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR && started {
+    if st == *FIGHTER_STATUS_KIND_ESCAPE_AIR && started && !ControlModule::check_button_on(boma, *CONTROL_PAD_BUTTON_CATCH) {
         let px = PostureModule::pos_x(boma);
         PostureModule::set_pos(boma, &Vector3f { x: -px, y: PostureModule::pos_y(boma), z: 0.0 });
         FLY_ACTIVE[e] = false;
@@ -1718,6 +1817,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
         SE_CD[e] -= 1;
     }
     update_cross(boma, e);
+    update_wave(fighter, e);
     update_sideb(fighter, e);
     update_balls(fighter, e);
 }
