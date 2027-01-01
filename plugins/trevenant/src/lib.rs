@@ -25,6 +25,7 @@
 //!   横B: 20フレーム後、ランダムな敵の位置でねんりきが縮み、闇の爆発
 //!   上B: テレポートで消えた瞬間に、一番近い敵へ小さいシャドーボール3発
 //! そのほか:
+//!   1回倒されたら終わり: 残りストックがあっても、復活するたびに場外へ送られてすぐ倒れる
 //!   空中回避で左右の位置が反転（x → -x）。空中回避はすぐまた使える / NBのシャドーボールが2倍長持ち
 //!   空下はいつもとても遅い / 上Bはテレポートするまでが0.3倍速。空中で何度でも使える
 
@@ -160,6 +161,8 @@ const NB_LIFE_MUL_EVERY: i32 = 2; // この数のフレームに1回、残り時
 /// モード1（最初）: 拡散する弾 / 跳ね返る3個 / 迫撃砲 / 6方向の爆弾
 /// モード2      : 弾の壁 / 追いかける玉 / 衛星 / 根っこ
 const MINUS_BIT: u64 = 1 << 11;
+/// 1回倒されたら終わり: 2回目以降は、復活するたびに場外の遠くへ送って、すぐまた倒れるようにする
+const ONE_LIFE: bool = true;
 /// ダメージが多いほど、ふっとばされたあと飛べるようになるまでの時間がのびる
 /// （NOFLY_FROM% を超えた分 × NOFLY_PER_PERCENT フレーム）
 const NOFLY_FROM: f32 = 50.0;
@@ -359,6 +362,7 @@ static mut SB_X: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
 static mut SB_Y: [[f32; MAX_SB]; 8] = [[0.0; MAX_SB]; 8];
 static mut SB_EFF: [[u32; MAX_SB]; 8] = [[0; MAX_SB]; 8];
 static mut NOFLY_T: [i32; 8] = [0; 8];
+static mut DIED_ONCE: [bool; 8] = [false; 8];
 static mut WAVE_T: [i32; 8] = [0; 8];
 static mut WAVE_EFF: [u32; 8] = [0; 8];
 static mut ROOT_PENDING: [bool; 8] = [false; 8];
@@ -1569,6 +1573,18 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     PREV_FRAME[e] = mf;
     ST_T[e] = if started { 0 } else { ST_T[e] + 1 };
 
+    // 1回倒されたら終わり（試合開始の登場で元に戻す）
+    if st == *FIGHTER_STATUS_KIND_ENTRY {
+        DIED_ONCE[e] = false;
+    }
+    if st == *FIGHTER_STATUS_KIND_DEAD {
+        DIED_ONCE[e] = true;
+    }
+    if ONE_LIFE && DIED_ONCE[e] && st != *FIGHTER_STATUS_KIND_DEAD && st != *FIGHTER_STATUS_KIND_STANDBY {
+        // 復活したら、どのステージでも場外になる遠くへ送る
+        PostureModule::set_pos(boma, &Vector3f { x: 0.0, y: -2000.0, z: 0.0 });
+        return;
+    }
     if st == *FIGHTER_STATUS_KIND_DEAD || st == *FIGHTER_STATUS_KIND_ENTRY {
         for k in 0..MAX_BALLS {
             if BALLS[e][k].on {
