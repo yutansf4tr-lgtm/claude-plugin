@@ -82,7 +82,7 @@ const FAIR_LIFE: i32 = 50;
 const FAIR_DAMAGE: f32 = 4.0;
 const FAIR_RECHARGE: i32 = 60; // 使ったあと、これだけのフレームでまたチャージされる
 /// 空前（Aボタン）: 5個縦に並んだ玉の壁が、まっすぐ進む（相手や地形を貫通）
-const FAIR_WALL_SPEED: f32 = 2.5;
+const FAIR_WALL_SPEED: f32 = 1.0;
 const FAIR_WALL_GAP: f32 = 12.0;
 const FAIR_WALL_LIFE: i32 = 90;
 const FAIR_WALL_DAMAGE: f32 = 5.0;
@@ -117,7 +117,7 @@ const DAIR_SHARD_DAMAGE: f32 = 6.0;
 const DAIR_RECHARGE: i32 = 180; // 3秒でまたチャージ
 
 /// ジャンプボタン（X）: 真上から向いている方へ25度ずつ回しながら、小さい弾をたくさん
-const SPIRAL_COUNT: i32 = 30;
+const SPIRAL_COUNT: i32 = 60;
 const SPIRAL_GAP: i32 = 3;
 const SPIRAL_STEP: f32 = 25.0;
 const SPIRAL_SPEED: f32 = 1.6;
@@ -133,9 +133,9 @@ const CROSS_RECHARGE: i32 = 360; // 6秒でまたチャージ
 
 /// 横B: 20フレーム後、ランダムな敵の位置に「ねんりき」。30フレームで小さくなり、消える瞬間に闇の爆発
 const SIDEB_DELAY: i32 = 20;
-const SIDEB_SHRINK: i32 = 30;
+const SIDEB_SHRINK: i32 = 60;
 const SIDEB_EFFECT_SCALE: f32 = 2.0;
-const SIDEB_EFFECT_RATE: f32 = 0.2;
+const SIDEB_EFFECT_RATE: f32 = 0.35;
 const SIDEB_DAMAGE: f32 = 18.0;
 const SIDEB_BLAST: f32 = 18.0;
 
@@ -148,14 +148,21 @@ const UPB_BALL_DAMAGE: f32 = 3.0;
 /// NB: シャドーボールが消えるまでの時間の倍率
 const NB_LIFE_MUL_EVERY: i32 = 2; // この数のフレームに1回、残り時間を1フレーム戻す（2 = 2倍長持ち）
 
-/// 右スティック（Cスティック）で出したとみなす倒し具合
-const SUB_STICK_THRESHOLD: f32 = 0.5;
+/// 空中攻撃を出した瞬間に左スティックがこれ以上倒れていたら「左スティック（A）の技」、そうでなければ「右スティックの技」
+const MAIN_STICK_THRESHOLD: f32 = 0.3;
+/// 空下（右スティック）: 元の空下の攻撃判定が出るフレーム
+const DAIR_FIRE_FRAME: f32 = 19.0;
+/// ダークボールを撃つ音（連続で鳴りすぎないよう、この間隔をあける）
+const SHOT_SE: &str = "se_mewtwo_attackhard_l01";
+const SHOT_SE_GAP: i32 = 6;
+/// 爆発のエフェクトの大きさ（爆発の範囲に対する割合）
+const BOMB_EFFECT_RATIO: f32 = 0.06;
 
 /// 空上（Aボタン）: 衛星。大きい玉4個が Trevenant のまわりをゆっくり回る
 const ORBIT_COUNT: i32 = 4;
 const ORBIT_SCALE: f32 = 1.8;
 const ORBIT_RADIUS: f32 = 45.0;
-const ORBIT_SPIN: f32 = 2.0;
+const ORBIT_SPIN: f32 = 1.6;
 const ORBIT_LIFE: i32 = 300;
 const ORBIT_DAMAGE: f32 = 6.0;
 /// 空下（Aボタン）: 根っこ。玉がゆっくり下へ進み、ROOT_SPLIT フレームごとに2つに枝分かれ（ROOT_GENS 回まで）
@@ -172,7 +179,7 @@ const FW_SHARD_SPEED: f32 = 2.5;
 const FW_SHARD_DAMAGE: f32 = 4.0;
 /// ジャンプ＋前: 頭上に6個並べて、斜め前へ前進（貫通。玉と玉の間をくぐれば避けられる）
 const ROW_COUNT: i32 = 6;
-const ROW_GAP: f32 = 32.0;
+const ROW_GAP: f32 = 48.0;
 const ROW_HEIGHT: f32 = 45.0;
 const ROW_HOLD: i32 = 30;
 const ROW_ANGLE: f32 = -35.0; // 前から何度下へ
@@ -182,8 +189,8 @@ const ROW_DAMAGE: f32 = 8.0;
 /// ジャンプ＋後: 広い範囲のランダムな位置から、小さく速い玉が一番近い敵を狙う
 const SNIPE_COUNT: i32 = 12;
 const SNIPE_GAP: i32 = 4;
-const SNIPE_AREA_X: f32 = 160.0;
-const SNIPE_AREA_Y: f32 = 90.0;
+const SNIPE_AREA_X: f32 = 80.0;
+const SNIPE_AREA_Y: f32 = 45.0;
 const SNIPE_HOLD: i32 = 15;
 const SNIPE_SPEED: f32 = 5.0;
 const SNIPE_SCALE: f32 = 0.6;
@@ -211,7 +218,7 @@ const RAIN_BLAST: f32 = 14.0;
 
 /// 空中で上アピール: 巨大なねんりきの波動（触れた敵を小さくする）
 const WAVE_EFFECT: &str = "mewtwo_nenriki";
-const WAVE_SCALE: f32 = 3.0;
+const WAVE_SCALE: f32 = 1.8;
 const WAVE_RADIUS: f32 = 70.0;
 const SHRINK_MUL: f32 = 0.5;
 const SHRINK_TIME: i32 = 600; // 10秒
@@ -226,7 +233,9 @@ const LASER_EFFECT: &str = "mewtwo_final_shot";
 const LASER_LEN: f32 = 220.0;
 const LASER_EYE_Y: f32 = 16.0; // 足元から目までの高さ（大きさ1のとき）
 const LASER_SHOW: i32 = 30;
-const LASER_DAMAGE: f32 = 22.0;
+const LASER_DAMAGE: f32 = 3.0; // 連続ヒット1回分
+const LASER_HIT_EVERY: i32 = 4;
+const LASER_FINISH_DAMAGE: f32 = 8.0; // 最後の1発
 const LASER_SIZE: f32 = 7.0;
 /// レーザーの見た目の候補（見比べモード）。下Bのレーザーを撃つたびに次の候補へ。頭の上の光の数 = 番号
 /// (向き x, 向き y, 向き z, 伸ばす向き: 0 = x / 1 = y / 2 = z, 伸ばす倍率)
@@ -235,7 +244,7 @@ const LASER_CANDIDATES: [(f32, f32, f32, i32, f32); 3] = [
     (0.0, 90.0, 0.0, 2, 10.0),
     (0.0, 0.0, -90.0, 1, 10.0),
 ];
-const LASER_COMPARE_MODE: bool = true;
+const LASER_COMPARE_MODE: bool = false;
 const LASER_PICK: usize = 0;
 
 const REMOTE_ATTACK_IDS: [u64; 4] = [4, 5, 6, 7];
@@ -284,6 +293,7 @@ struct Ball {
     blast_dmg: f32,
     blast_size: f32,
     pierce: bool,
+    pierce_enemy: bool, // 敵だけ通りぬける（壁では消える）
     hold: i32, // 現れてから動き出すまで
     aim: bool, // 動き出す瞬間に、一番近い敵へ向き直す
     gen: i32,
@@ -291,7 +301,7 @@ struct Ball {
 const EMPTY_BALL: Ball = Ball {
     on: false, kind: 0, wait: 0, t: 0, life: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, scale: 1.0, dmg: 0.0,
     range: 0.0, eff: 0, cx: 0.0, cy: 0.0, r: 0.0, ang: 0.0, dang: 0.0, bounces: 0, hit_cd: 0, grav: 0.0,
-    blast_dmg: 0.0, blast_size: 0.0, pierce: false, hold: 0, aim: false, gen: 0,
+    blast_dmg: 0.0, blast_size: 0.0, pierce: false, pierce_enemy: false, hold: 0, aim: false, gen: 0,
 };
 const MAX_BALLS: usize = 160;
 static mut BALLS: [[Ball; MAX_BALLS]; 8] = [[EMPTY_BALL; MAX_BALLS]; 8];
@@ -308,13 +318,18 @@ static mut DARK_T: [i32; 8] = [0; 8];
 static mut NAIR_DIR: [f32; 8] = [1.0; 8];
 static mut FLY_ACTIVE: [bool; 8] = [false; 8];
 static mut NAIR_START: [f32; 8] = [0.0; 8];
-static mut SUB_PREV: [f32; 8] = [0.0; 8];
 static mut SB_WAIT: [i32; 8] = [0; 8];
 static mut SB_T: [i32; 8] = [0; 8];
 static mut SB_X: [f32; 8] = [0.0; 8];
 static mut SB_Y: [f32; 8] = [0.0; 8];
 static mut SB_EFF: [u32; 8] = [0; 8];
 static mut NB_TICK: [u32; 64] = [0; 64];
+static mut SE_CD: [i32; 8] = [0; 8];
+static mut UPB_X: [f32; 8] = [0.0; 8];
+static mut UPB_Y: [f32; 8] = [0.0; 8];
+static mut LASER_X: [f32; 8] = [0.0; 8];
+static mut LASER_Y: [f32; 8] = [0.0; 8];
+static mut LASER_LR: [f32; 8] = [1.0; 8];
 static mut FLY_Y: [f32; 8] = [0.0; 8];
 static mut RAND_STATE: u32 = 0x2468_ace1;
 static mut LASER_ARMED: [bool; 8] = [false; 8];
@@ -456,7 +471,7 @@ unsafe fn rand01() -> f32 {
 
 unsafe fn explode(fighter: &mut L2CFighterCommon, e: usize, x: f32, y: f32, dmg: f32, size: f32) {
     let boma = fighter.module_accessor;
-    EffectModule::req(boma, Hash40::new(BOMB_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, size / 10.0, 0, -1, false, 0);
+    EffectModule::req(boma, Hash40::new(BOMB_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, size * BOMB_EFFECT_RATIO, 0, -1, false, 0);
     remote_attack(fighter, e, x, y, dmg, 361, 70, 45, size);
 }
 
@@ -513,6 +528,11 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
             if b.wait > 0 {
                 continue;
             }
+            // 撃つ音（演出用の玉や枝分かれでは鳴らさない）
+            if SE_CD[e] <= 0 && b.kind != K_VISUAL && !(b.kind == K_ROOT && b.gen > 0) {
+                macros::PLAY_SE(fighter, Hash40::new(SHOT_SE));
+                SE_CD[e] = SHOT_SE_GAP;
+            }
         }
         b.t += 1;
         if b.hit_cd > 0 {
@@ -552,9 +572,8 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
                 b.y = oy + b.r * b.ang.to_radians().sin();
             }
             K_ROOT => {
-                if wall_hit(boma, b.x, b.y, b.vx, b.vy) {
-                    dead = true;
-                } else if b.t >= ROOT_SPLIT && b.gen < ROOT_GENS {
+                // 壁も敵も通りぬける
+                if b.t >= ROOT_SPLIT && b.gen < ROOT_GENS {
                     // 2つに枝分かれ（世代が進むほど開き方を小さく）
                     let spread = 35.0 - 10.0 * b.gen as f32;
                     let a = b.vy.atan2(b.vx).to_degrees();
@@ -583,9 +602,13 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
                 b.y += FW_SPEED;
                 if b.t >= FW_RISE || wall_hit(boma, b.x, b.y, 0.0, FW_SPEED * 2.0) {
                     flash(boma, b.x, b.y, 1.0, true);
-                    for n in 0..FW_SHARDS {
-                        let a = n as f32 * 360.0 / FW_SHARDS as f32;
-                        spawn_straight_p(e, b.x, b.y, a, FW_SHARD_SPEED, 0.7, FW_SHARD_DAMAGE, 100, 1, true);
+                    // 輪を2回。2回目は半分ずらして、1回目のすき間を埋める
+                    let step = 360.0 / FW_SHARDS as f32;
+                    for ring in 0..2 {
+                        for n in 0..FW_SHARDS {
+                            let a = n as f32 * step + ring as f32 * step * 0.5;
+                            spawn_straight_p(e, b.x, b.y, a, FW_SHARD_SPEED, 0.7, FW_SHARD_DAMAGE, 100, 1 + ring * 14, true);
+                        }
                     }
                     dead = true;
                 }
@@ -665,7 +688,7 @@ unsafe fn update_balls(fighter: &mut L2CFighterCommon, e: usize) {
                         b.hit_cd = 20;
                     }
                     K_FIREWORK => {}
-                    K_STRAIGHT if b.pierce => {
+                    K_STRAIGHT if b.pierce || b.pierce_enemy => {
                         remote_attack(fighter, e, tx, ty, b.dmg, 361, 50, 35, 8.0);
                         b.hit_cd = 15;
                     }
@@ -981,7 +1004,7 @@ unsafe fn dark_spiral(e: usize, x: f32, y: f32, lr: f32) {
     for n in 0..SPIRAL_COUNT {
         // 真上（90度）から、右向きなら右回り（角度を減らす）、左向きなら左回り
         let a = 90.0 - lr * SPIRAL_STEP * n as f32;
-        spawn_straight(e, x, y, a, SPIRAL_SPEED, SPIRAL_SCALE, SPIRAL_DAMAGE, 150, 1 + n * SPIRAL_GAP);
+        spawn_straight_p(e, x, y, a, SPIRAL_SPEED, SPIRAL_SCALE, SPIRAL_DAMAGE, 150, 1 + n * SPIRAL_GAP, true);
     }
 }
 
@@ -1004,7 +1027,20 @@ unsafe fn update_cross(boma: *mut app::BattleObjectModuleAccessor, e: usize) {
     let y = PostureModule::pos_y(boma) + 10.0 * SCALE;
     for n in 0..4 {
         let a = wave as f32 * 45.0 + n as f32 * 90.0;
-        spawn_straight(e, x, y, a, CROSS_SPEED, CROSS_SCALE, CROSS_DAMAGE, 150, 1);
+        // 敵は通りぬける（壁では消える）
+        if let Some(b) = new_ball(e) {
+            b.kind = K_STRAIGHT;
+            b.pierce_enemy = true;
+            b.wait = 1;
+            b.x = x;
+            b.y = y;
+            b.vx = a.to_radians().cos() * CROSS_SPEED;
+            b.vy = a.to_radians().sin() * CROSS_SPEED;
+            b.life = 150;
+            b.scale = CROSS_SCALE;
+            b.dmg = CROSS_DAMAGE;
+            b.range = 6.0 + 4.0 * CROSS_SCALE;
+        }
     }
 }
 
@@ -1061,7 +1097,7 @@ unsafe fn dark_wave(fighter: &mut L2CFighterCommon, e: usize) {
     let x = PostureModule::pos_x(boma);
     let y = PostureModule::pos_y(boma) + 10.0 * SCALE;
     EffectModule::req(boma, Hash40::new(WAVE_EFFECT), &Vector3f { x, y, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, WAVE_SCALE, 0, -1, false, 0);
-    flash(boma, x, y, 1.5, true);
+    flash(boma, x, y, 0.7, true);
     for i in 0..fighter_count() {
         let tb = match fighter_at(i) {
             Some(tb) => tb,
@@ -1146,20 +1182,33 @@ unsafe fn fire_laser(fighter: &mut L2CFighterCommon, e: usize) {
     LASER_EFF[e] = h;
     LASER_T[e] = LASER_SHOW;
     EffectModule::req(boma, Hash40::new("mewtwo_kanasibari_eye"), &Vector3f { x: ex, y: ey, z: 0.0 }, &Vector3f { x: 0.0, y: 0.0, z: 0.0 }, 1.5, 0, -1, false, 0);
-    // 攻撃判定: 目から前へ LASER_LEN の細長いカプセル（1発・貫通）
+    // 攻撃判定は、LASER_SHOW の間、連続で出す（update_laser）
+    LASER_X[e] = ex;
+    LASER_Y[e] = ey;
+    LASER_LR[e] = lr;
+}
+
+/// レーザーの攻撃判定: 目から前へ LASER_LEN の細長いカプセル（貫通）
+unsafe fn laser_attack(fighter: &mut L2CFighterCommon, e: usize, damage: f32, angle: u64, kbg: i32, bkb: i32) {
+    let boma = fighter.module_accessor;
+    let s = PostureModule::scale(boma).max(0.1);
+    let lr = PostureModule::lr(boma);
+    let x = PostureModule::pos_x(boma);
+    let y = PostureModule::pos_y(boma);
+    let (ex, ey, llr) = (LASER_X[e], LASER_Y[e], LASER_LR[e]);
     let slot = REMOTE_NEXT[e] % REMOTE_ATTACK_IDS.len();
     REMOTE_NEXT[e] += 1;
     REMOTE_CLEAR[e][slot] = 2;
     let z1 = (ex - x) * lr / s;
-    let z2 = (ex + lr * LASER_LEN - x) * lr / s;
+    let z2 = (ex + llr * LASER_LEN - x) * lr / s;
     let yy = (ey - y) / s;
     macros::ATTACK(
-        fighter, REMOTE_ATTACK_IDS[slot], 1, Hash40::new("top"), LASER_DAMAGE, 40, 80, 0, 50, LASER_SIZE / s,
+        fighter, REMOTE_ATTACK_IDS[slot], 1, Hash40::new("top"), damage, angle, kbg, 0, bkb, LASER_SIZE / s,
         0.0, yy, z1, Some(0.0), Some(yy), Some(z2),
         1.0, 1.0, *ATTACK_SETOFF_KIND_OFF, *ATTACK_LR_CHECK_POS, false, 0, 0.0, 0,
         false, false, false, false, true,
         *COLLISION_SITUATION_MASK_GA, *COLLISION_CATEGORY_MASK_ALL, *COLLISION_PART_MASK_ALL, false,
-        Hash40::new("collision_attr_purple"), *ATTACK_SOUND_LEVEL_L, *COLLISION_SOUND_ATTR_FIRE, *ATTACK_REGION_MAGIC,
+        Hash40::new("collision_attr_purple"), *ATTACK_SOUND_LEVEL_M, *COLLISION_SOUND_ATTR_FIRE, *ATTACK_REGION_MAGIC,
     );
 }
 
@@ -1376,10 +1425,9 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     }
     let charged = DARK_T[e] >= DARK_CHARGE;
 
-    // 右スティック（Cスティック）で出したか: 出した瞬間か直前に右スティックが倒れていたら
-    let sub = (ControlModule::get_sub_stick_x(boma).powi(2) + ControlModule::get_sub_stick_y(boma).powi(2)).sqrt();
-    let cstick = sub > SUB_STICK_THRESHOLD || SUB_PREV[e] > SUB_STICK_THRESHOLD;
-    SUB_PREV[e] = sub;
+    // 左スティックが倒れていれば「左スティック（A）の技」、倒れていなければ「右スティックの技」とみなす
+    let main = (ControlModule::get_stick_x(boma).powi(2) + ControlModule::get_stick_y(boma).powi(2)).sqrt();
+    let cstick = main < MAIN_STICK_THRESHOLD;
 
     // 空中攻撃: チャージ中ならダーク技（右スティックとAボタンで別の技）
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && (started || new_motion) {
@@ -1429,13 +1477,8 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     if st == *FIGHTER_STATUS_KIND_ATTACK_AIR && m == hash40("attack_air_lw") {
         MotionModule::set_rate(boma, DAIR_RATE);
         if DAIR_PENDING[e] {
-            let mut hit = false;
-            for id in 0..4 {
-                if AttackModule::is_attack(boma, id, false) {
-                    hit = true;
-                }
-            }
-            if hit {
+            // 元の空下の攻撃判定が出るフレームで撃つ
+            if mf >= DAIR_FIRE_FRAME {
                 DAIR_PENDING[e] = false;
                 dark_dair(e, x, y);
             }
@@ -1450,13 +1493,19 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     }
 
     // 上B: テレポートで消えた瞬間に、一番近い敵へ小さいシャドーボール3発
+    // （テレポートする前の位置から撃つので、消える動きの間は位置を覚えておく）
     let was_start = prev_m == hash40("special_hi_start") || prev_m == hash40("special_air_hi_start");
     if was_start && m != prev_m && (m == hash40("special_hi") || m == hash40("special_air_hi")) {
-        let (tx, ty) = nearest_enemy_pos(e, x, cy).unwrap_or((x + lr * 100.0, cy));
-        let a = (ty - cy).atan2(tx - x).to_degrees();
+        let (bx, by) = (UPB_X[e], UPB_Y[e]);
+        let (tx, ty) = nearest_enemy_pos(e, bx, by).unwrap_or((bx + lr * 100.0, by));
+        let a = (ty - by).atan2(tx - bx).to_degrees();
         for n in 0..UPB_BALLS {
-            spawn_straight(e, x, cy, a, UPB_BALL_SPEED, UPB_BALL_SCALE, UPB_BALL_DAMAGE, 80, 1 + n * 4);
+            spawn_straight(e, bx, by, a, UPB_BALL_SPEED, UPB_BALL_SCALE, UPB_BALL_DAMAGE, 80, 1 + n * 4);
         }
+    }
+    if m == hash40("special_hi_start") || m == hash40("special_air_hi_start") {
+        UPB_X[e] = x;
+        UPB_Y[e] = cy;
     }
 
     // 空中で何もしていないとき: 横アピールで向きを変える。チャージ中なら、つかみ・下アピール・上アピールでダーク技
@@ -1523,6 +1572,13 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
         LASER_ARMED[e] = false;
     }
     if LASER_T[e] > 0 {
+        // レーザーの連続ヒット。最後の1発でふっとばす
+        let done = LASER_SHOW - LASER_T[e];
+        if LASER_T[e] == 1 {
+            laser_attack(fighter, e, LASER_FINISH_DAMAGE, 40, 80, 50);
+        } else if done % LASER_HIT_EVERY == 0 {
+            laser_attack(fighter, e, LASER_DAMAGE, 0, 10, 20);
+        }
         LASER_T[e] -= 1;
         if LASER_T[e] == 0 && LASER_EFF[e] != 0 {
             EffectModule::kill(boma, LASER_EFF[e], false, false);
@@ -1539,6 +1595,9 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
     }
     WorkModule::off_flag(boma, *FIGHTER_INSTANCE_WORK_ID_FLAG_DISABLE_ESCAPE_AIR);
 
+    if SE_CD[e] > 0 {
+        SE_CD[e] -= 1;
+    }
     update_cross(boma, e);
     update_sideb(fighter, e);
     update_balls(fighter, e);
