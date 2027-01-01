@@ -66,7 +66,7 @@ const NAIR_GROW: f32 = 0.9; // 1フレームに広がる量
 const NAIR_SPIN: f32 = 0.8; // 1フレームに回る角度（度）
 const NAIR_LIFE: i32 = 240;
 const NAIR_START_STEP: f32 = 20.0;
-const NAIR_RECHARGE: i32 = 180; // 3秒でまたチャージ
+const NAIR_RECHARGE: i32 = 120; // 2秒でまたチャージ
 /// 空N（モード2）: 右回りと左回りの輪が重なって交差しながら広がる
 const NAIR2_SCALE: f32 = 1.2;
 const NAIR2_GROW: f32 = 1.1;
@@ -133,7 +133,7 @@ const SPIRAL_SPEED: f32 = 1.6;
 const SPIRAL_SCALE: f32 = 0.9;
 const SPIRAL_DAMAGE: f32 = 3.0;
 /// ジャンプボタン＋スティック下（Y）: 4方向を、45度ずつ回しながら6回
-const CROSS_WAVES: i32 = 6;
+const CROSS_WAVES: i32 = 10;
 const CROSS_GAP: i32 = 20;
 const CROSS_SPEED: f32 = 2.2;
 const CROSS_SCALE: f32 = 1.3;
@@ -191,8 +191,8 @@ const ROOT_GENS: i32 = 3;
 const ROOT_SCALE: f32 = 1.0;
 const ROOT_DAMAGE: f32 = 5.0;
 /// ジャンプ＋上: 花火。大きい玉を打ち上げ、破裂して全方向へ貫通する小さい弾
-const FW_RISE: i32 = 40;
-const FW_SPEED: f32 = 3.0;
+const FW_RISE: i32 = 80; // 上がりきるまでのフレーム（前の2倍で、時間差になる）
+const FW_SPEED: f32 = 1.25; // 上がる距離は前より少し短い（80 × 1.25 = 100）
 const FW_SHARDS: i32 = 16;
 const FW_SHARD_SPEED: f32 = 2.5;
 const FW_SHARD_DAMAGE: f32 = 4.0;
@@ -249,6 +249,11 @@ const RING_SPEED: f32 = 2.5;
 const RING_SCALE: f32 = 1.0;
 const RING_DAMAGE: f32 = 6.0;
 const RING_RECHARGE: i32 = 60; // 1秒でまたチャージ
+const RING_WAVES: i32 = 4; // 間をあけて4回
+const RING_WAVE_GAP: i32 = 25;
+const RING_TURN: f32 = 9.0; // 1回ごとにずらす角度
+/// ジャンプボタン（そのまま）: 3秒でまたチャージ
+const SPIRAL_RECHARGE: i32 = 180;
 /// 空中で上アピール: ねんりきで溜めてから（自分を中心に縮んでいく）、巨大な波動。シールドや回避で防げる
 const WAVE_CHARGE: i32 = 60;
 const WAVE_DAMAGE: f32 = 30.0;
@@ -842,12 +847,13 @@ unsafe fn dark_nair2(e: usize, x: f32, y: f32) {
 
 /// ジャンプ＋後: まわりに36度ずつ並べて、少し止まってから広がる
 unsafe fn dark_ring(e: usize, x: f32, y: f32) {
+    for w in 0..RING_WAVES {
     for n in 0..RING_COUNT {
-        let a = n as f32 * 360.0 / RING_COUNT as f32;
+        let a = n as f32 * 360.0 / RING_COUNT as f32 + w as f32 * RING_TURN;
         if let Some(b) = new_ball(e) {
             b.kind = K_STRAIGHT;
             b.pierce = true;
-            b.wait = 1;
+            b.wait = 1 + w * RING_WAVE_GAP;
             b.hold = RING_HOLD;
             b.x = x + RING_RADIUS * a.to_radians().cos();
             b.y = y + RING_RADIUS * a.to_radians().sin();
@@ -858,6 +864,7 @@ unsafe fn dark_ring(e: usize, x: f32, y: f32) {
             b.dmg = RING_DAMAGE;
             b.range = 6.0 + 4.0 * RING_SCALE;
         }
+    }
     }
 }
 unsafe fn dark_nair(e: usize, x: f32, y: f32) {
@@ -1778,6 +1785,7 @@ unsafe extern "C" fn mewtwo_frame(fighter: &mut L2CFighterCommon) {
                     DARK_T[e] = DARK_CHARGE - RING_RECHARGE;
                 } else {
                     dark_spiral(e, x, cy, lr);
+                    DARK_T[e] = DARK_CHARGE - SPIRAL_RECHARGE;
                 }
             } else if ControlModule::check_button_trigger(boma, *CONTROL_PAD_BUTTON_CATCH) {
                 dark_grab(e, x, cy, lr);
