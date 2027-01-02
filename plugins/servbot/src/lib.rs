@@ -75,7 +75,7 @@ unsafe extern "C" fn pikmin_fighter_frame(fighter: &mut L2CFighterCommon) {
         let art = *FIGHTER_PIKMIN_GENERATE_ARTICLE_PIKMIN;
         EXTRA_TRIES[e] += 1;
         // 出せないまま何度も試し続けないよう、一定回数で諦める
-        if EXTRA_TRIES[e] > 10 || ArticleModule::get_active_num(boma, art) >= PIKMIN_MAX as u64 {
+        if EXTRA_TRIES[e] > 10 || ArticleModule::get_active_num(boma, art) >= PIKMIN_MAX {
             EXTRA_PENDING[e] = 0;
         } else {
             ArticleModule::generate_article(boma, art, false, -1);
